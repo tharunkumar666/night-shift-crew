@@ -17,6 +17,7 @@ describe('project process and CI configuration', () => {
   it('can run the default npm program without a shell', async () => {
     const result = await runCommand(defaultNpmProgram(), ['--version'], {
       env: buildChildEnv('test'),
+      timeoutMs: 120_000,
     });
 
     expect(result.error).toBeUndefined();

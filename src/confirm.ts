@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildChildEnv } from './child-env.js';
@@ -33,6 +33,7 @@ export interface ConfirmOptions {
   readonly rule: string;
   readonly beforeFile: string;
   readonly afterFile: string;
+  readonly issueLine: number;
   readonly environment?: Environment;
   readonly eslint?: CommandSpec;
 }
@@ -93,16 +94,53 @@ function findingsFrom(stdout: string): RuleFinding[] {
   });
 }
 
-function newFindings(before: readonly RuleFinding[], after: readonly RuleFinding[]): RuleFinding[] {
+function unchangedLineMap(beforeText: string, afterText: string): Map<number, number> {
+  const before = beforeText.split(/\r?\n/);
+  const after = afterText.split(/\r?\n/);
+  const width = after.length + 1;
+  const table = new Uint32Array((before.length + 1) * width);
+  for (let left = before.length - 1; left >= 0; left -= 1) {
+    for (let right = after.length - 1; right >= 0; right -= 1) {
+      const index = left * width + right;
+      table[index] = before[left] === after[right]
+        ? table[(left + 1) * width + right + 1]! + 1
+        : Math.max(table[(left + 1) * width + right]!, table[left * width + right + 1]!);
+    }
+  }
+
+  const mapping = new Map<number, number>();
+  let left = 0;
+  let right = 0;
+  while (left < before.length && right < after.length) {
+    if (before[left] === after[right]) {
+      mapping.set(left + 1, right + 1);
+      left += 1;
+      right += 1;
+    } else if (table[(left + 1) * width + right]! >= table[left * width + right + 1]!) {
+      left += 1;
+    } else {
+      right += 1;
+    }
+  }
+  return mapping;
+}
+
+function newFindings(
+  before: readonly RuleFinding[],
+  after: readonly RuleFinding[],
+  lineMap: ReadonlyMap<number, number>,
+): RuleFinding[] {
+  const afterToBefore = new Map([...lineMap].map(([beforeLine, afterLine]) => [afterLine, beforeLine]));
   const remaining = new Map<string, number>();
   for (const finding of before) {
-    const key = `${finding.ruleId ?? ''}\0${finding.message}`;
+    const key = `${finding.line}\0${finding.ruleId ?? ''}\0${finding.message}`;
     remaining.set(key, (remaining.get(key) ?? 0) + 1);
   }
   const added: RuleFinding[] = [];
   for (const finding of after) {
-    const key = `${finding.ruleId ?? ''}\0${finding.message}`;
-    const count = remaining.get(key) ?? 0;
+    const beforeLine = afterToBefore.get(finding.line);
+    const key = `${beforeLine ?? ''}\0${finding.ruleId ?? ''}\0${finding.message}`;
+    const count = beforeLine === undefined ? 0 : remaining.get(key) ?? 0;
     if (count === 0) added.push(finding);
     else remaining.set(key, count - 1);
   }
@@ -137,6 +175,7 @@ async function lintFile(
   ], {
     cwd: dirname(filePath),
     env: buildChildEnv('test', options.environment),
+    timeoutMs: 120_000,
   });
   if (report.exitCode !== 0 && report.exitCode !== 1) {
     throw new Error(`ESLint could not check ${filePath}: ${combinedOutput(report).trim()}`);
@@ -146,6 +185,9 @@ async function lintFile(
 
 /** Prove a fix twice without modifying either file or honoring inline suppression comments. */
 export async function confirmRuleChange(options: ConfirmOptions): Promise<ConfirmationResult> {
+  if (!Number.isInteger(options.issueLine) || options.issueLine <= 0) {
+    throw new Error('issueLine must be a positive integer.');
+  }
   const eslintRule = eslintRuleFor(options.rule);
   if (eslintRule === undefined) {
     return result('cannot check', 'unsupported-rule', options.rule, undefined);
@@ -170,18 +212,24 @@ export async function confirmRuleChange(options: ConfirmOptions): Promise<Confir
   const configPath = join(temporaryDirectory, 'eslint config.json');
   try {
     await writeFile(configPath, JSON.stringify(config));
+    const [beforeText, afterText] = await Promise.all([
+      readFile(options.beforeFile, 'utf8'),
+      readFile(options.afterFile, 'utf8'),
+    ]);
+    const lineMap = unchangedLineMap(beforeText, afterText);
+    const afterToBefore = new Map([...lineMap].map(([beforeLine, afterLine]) => [afterLine, beforeLine]));
     const before = await lintFile(options.beforeFile, configPath, options);
     const after = await lintFile(options.afterFile, configPath, options);
     const beforeTarget = before.filter((finding) => finding.ruleId === eslintRule);
     const afterTarget = after.filter((finding) => finding.ruleId === eslintRule);
 
-    if (beforeTarget.length === 0) {
+    if (!beforeTarget.some((finding) => finding.line === options.issueLine)) {
       return result('not-confirmed', 'before-not-flagged', options.rule, eslintRule, before, after);
     }
-    if (afterTarget.length > 0) {
+    if (afterTarget.some((finding) => afterToBefore.get(finding.line) === options.issueLine)) {
       return result('not-confirmed', 'after-still-flagged', options.rule, eslintRule, before, after);
     }
-    const added = newFindings(before, after);
+    const added = newFindings(before, after, lineMap);
     if (added.length > 0) {
       return result('not-confirmed', 'new-findings', options.rule, eslintRule, before, after, added);
     }

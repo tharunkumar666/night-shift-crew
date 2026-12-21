@@ -17,6 +17,7 @@ export interface RepoFixture {
 export async function git(cwd: string, args: readonly string[]): Promise<string> {
   const result = await runCommand({ executable: 'git' }, ['-C', cwd, ...args], {
     env: buildChildEnv('test'),
+    timeoutMs: 120_000,
   });
   if (result.exitCode !== 0) throw new Error(combinedOutput(result));
   return result.stdout;
@@ -51,25 +52,44 @@ export async function createRepoFixture(): Promise<RepoFixture> {
     const path = require('node:path');
     const { spawnSync } = require('node:child_process');
     const [logPath, bareRepo, ...args] = process.argv.slice(2);
-    const pushIndex = args.indexOf('push');
-    if (pushIndex === -1) {
+    if (process.env.GIT_TERMINAL_PROMPT !== '0' || process.env.GCM_INTERACTIVE !== 'never' || process.env.GH_PROMPT_DISABLED !== '1') process.exit(3);
+    const transportIndex = args.findIndex((arg) => arg === 'push' || arg === 'ls-remote');
+    const operation = transportIndex === -1 ? undefined : args[transportIndex];
+    if (operation === undefined) {
       const result = spawnSync('git', args, { shell: false, stdio: 'inherit', env: process.env });
       process.exitCode = result.status === null ? 1 : result.status;
+    } else if (operation === 'ls-remote') {
+      const ref = args[transportIndex + 2];
+      const current = spawnSync('git', ['-C', bareRepo, 'rev-parse', '--verify', ref], { shell: false, encoding: 'utf8' });
+      if (current.status === 0) process.stdout.write(current.stdout.trim() + '\t' + ref + '\n');
     } else {
-      const remote = args[pushIndex + 1];
-      const refspec = args[pushIndex + 2];
+      const pushArgs = args.slice(transportIndex + 1);
+      const lease = pushArgs.find((arg) => arg.startsWith('--force-with-lease='));
+      const remote = pushArgs.find((arg) => !arg.startsWith('--'));
+      const refspec = pushArgs[pushArgs.indexOf(remote) + 1];
       if (remote !== 'https://github.com/owner/fork.git') { console.error('bad remote', remote); process.exit(2); }
       const cwd = args[args.indexOf('-C') + 1];
       const branch = refspec.split(':')[0];
+      const remoteRef = 'refs/heads/' + branch;
+      const oldResult = spawnSync('git', ['-C', bareRepo, 'rev-parse', '--verify', remoteRef], { shell: false, encoding: 'utf8' });
+      const oldSha = oldResult.status === 0 ? oldResult.stdout.trim() : '';
       const sha = spawnSync('git', ['-C', cwd, 'rev-parse', branch], { shell: false, encoding: 'utf8' });
-      if (sha.status !== 0) { console.error(sha.stderr || sha.error); process.exit(sha.status || 1); }
+      if (sha.status !== 0) { console.error(String(sha.stderr || sha.error)); process.exit(sha.status || 1); }
+      const newSha = sha.stdout.trim();
       const common = spawnSync('git', ['-C', cwd, 'rev-parse', '--git-common-dir'], { shell: false, encoding: 'utf8' });
       if (common.status !== 0) { console.error(String(common.stderr || common.error)); process.exit(common.status || 1); }
       const commonDir = path.resolve(cwd, common.stdout.trim());
       fs.cpSync(path.join(commonDir, 'objects'), path.join(bareRepo, 'objects'), { recursive: true, force: false });
-      const update = spawnSync('git', ['-C', bareRepo, 'update-ref', 'refs/heads/' + branch, sha.stdout.trim()], { shell: false });
+      if (lease) {
+        const expected = lease.slice('--force-with-lease='.length).split(':').pop();
+        if (expected !== oldSha) { console.error('stale info'); process.exit(1); }
+      } else if (oldSha) {
+        const ancestry = spawnSync('git', ['-C', bareRepo, 'merge-base', '--is-ancestor', oldSha, newSha], { shell: false });
+        if (ancestry.status !== 0) { console.error('non-fast-forward'); process.exit(1); }
+      }
+      const update = spawnSync('git', ['-C', bareRepo, 'update-ref', remoteRef, newSha], { shell: false });
       if (update.status !== 0) { console.error(String(update.stderr || update.error)); process.exit(update.status || 1); }
-      fs.appendFileSync(logPath, JSON.stringify({ cwd, remote, refspec }) + '\n');
+      fs.appendFileSync(logPath, JSON.stringify({ cwd, remote, refspec, lease }) + '\n');
     }
   `);
 
@@ -78,14 +98,22 @@ export async function createRepoFixture(): Promise<RepoFixture> {
   await writeFile(ghProgram, String.raw`
     const fs = require('node:fs');
     const [logPath, statePath, ...args] = process.argv.slice(2);
+    if (process.env.GIT_TERMINAL_PROMPT !== '0' || process.env.GCM_INTERACTIVE !== 'never' || process.env.GH_PROMPT_DISABLED !== '1') process.exit(3);
     fs.appendFileSync(logPath, JSON.stringify(args) + '\n');
     const flag = (name) => args[args.indexOf(name) + 1];
     if (args[0] === 'pr' && args[1] === 'list') {
       if (!flag('--repo') || !flag('--base')) process.exit(2);
-      const value = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : [];
-      process.stdout.write(JSON.stringify(value));
+      const head = flag('--head') || '';
+      const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : [];
+      const fields = flag('--json') || '';
+      const withOwners = fields.includes('headRepositoryOwner');
+      const candidates = state.flatMap((pr) => [
+        { ...pr, number: 99, url: 'https://example.test/pr/99', headRepositoryOwner: withOwners ? { login: 'other-owner' } : undefined },
+        { ...pr, headRepositoryOwner: withOwners ? { login: 'owner' } : undefined },
+      ]);
+      process.stdout.write(JSON.stringify(head.includes(':') ? [] : candidates));
     } else if (args[0] === 'pr' && args[1] === 'create') {
-      if (!flag('--repo') || !flag('--base') || !args.includes('--draft')) process.exit(2);
+      if (!flag('--repo') || !flag('--base') || !args.includes('--draft') || flag('--head') !== 'owner:night/javascript-S3923') process.exit(2);
       const pr = { number: 1, url: 'https://example.test/pr/1', isDraft: true };
       fs.writeFileSync(statePath, JSON.stringify([pr]));
       process.stdout.write(pr.url + '\n');

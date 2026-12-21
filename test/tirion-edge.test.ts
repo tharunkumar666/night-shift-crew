@@ -80,8 +80,9 @@ describe('Tirion process edge cases', () => {
       processRecordFile,
       stopTree,
       inspectProcess: async () => {
+        await rm(processRecordFile);
         await mkdir(processRecordFile);
-        return undefined;
+        return '2026-01-02T03:04:05.000Z';
       },
     })).rejects.toThrow();
     expect(stopTree).toHaveBeenCalledTimes(1);
@@ -100,5 +101,7 @@ describe('Tirion process edge cases', () => {
     expect(classifyTirionResult(1, 'expired token')).toBe('sign-in-problem');
     expect(classifyTirionResult(0, 'rate limit warning')).toBe('success');
     expect(classifyTirionResult(2, 'ordinary failure')).toBe('failed');
+    expect(classifyTirionResult(2, 'ordinary failure', { outcome: 'usage_limit' })).toBe('usage-limit');
+    expect(classifyTirionResult(143, '', { exitClassification: 'usage_limit' })).toBe('timed-out');
   });
 });

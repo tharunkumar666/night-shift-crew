@@ -57,6 +57,12 @@ describe('repository worktrees and publishing', () => {
     const ghCalls = await jsonLines(fixture.ghLog) as string[][];
     expect(ghCalls.filter((args) => args[1] === 'create')).toHaveLength(1);
     expect(ghCalls.filter((args) => args[0] === 'auth')).toHaveLength(0);
+    for (const args of ghCalls.filter((args) => args[1] === 'list')) {
+      expect(args[args.indexOf('--head') + 1]).toBe(branch);
+      expect(args[args.indexOf('--json') + 1]).toContain('headRepositoryOwner');
+    }
+    const createCall = ghCalls.find((args) => args[1] === 'create')!;
+    expect(createCall[createCall.indexOf('--head') + 1]).toBe(`owner:${branch}`);
     for (const args of ghCalls) {
       expect(args).toContain('--repo');
       expect(args[args.indexOf('--repo') + 1]).toBe('owner/fork');
@@ -66,6 +72,21 @@ describe('repository worktrees and publishing', () => {
       }
     }
   }, 20_000);
+
+  it('uses the remote branch SHA as a lease after a rebuilt second try', async () => {
+    const firstPreparation = await prepareWorktree(fixture.options);
+    await writeFile(join(firstPreparation.worktree, 'first-try.js'), 'first\n');
+    const first = await publish(fixture.options);
+
+    const secondPreparation = await prepareWorktree(fixture.options);
+    await writeFile(join(secondPreparation.worktree, 'second-try.js'), 'second\n');
+    const second = await publish(fixture.options);
+
+    expect(second.commitSha).not.toBe(first.commitSha);
+    const pushes = await jsonLines(join(fixture.directory, 'push calls.log')) as { lease?: string }[];
+    expect(pushes.at(-1)?.lease).toBe(`--force-with-lease=${firstPreparation.branch}:${first.commitSha}`);
+    expect((await git(fixture.bareRepo, ['rev-parse', `refs/heads/${firstPreparation.branch}`])).trim()).toBe(second.commitSha);
+  }, 30_000);
 
   it('refuses any repository other than the configured fork before running commands', async () => {
     await expect(publish({ ...fixture.options, repository: 'upstream/not-the-fork' }))

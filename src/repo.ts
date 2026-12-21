@@ -82,6 +82,7 @@ function configuredFork(options: RepoOptions): string {
 }
 
 function checked(result: CommandResult, operation: string): CommandResult {
+  if (result.timedOut) throw new Error(`${operation} timed out after ${result.timeoutMs} ms.`);
   if (result.exitCode !== 0) {
     const detail = combinedOutput(result).trim() || result.error?.message || 'unknown error';
     throw new Error(`${operation} failed: ${detail}`);
@@ -91,12 +92,22 @@ function checked(result: CommandResult, operation: string): CommandResult {
 
 function git(options: RepoOptions, cwd: string, args: readonly string[]): Promise<CommandResult> {
   return runCommand(options.git ?? DEFAULT_GIT, [...GIT_SETTINGS, '-C', cwd, ...args], {
-    env: buildChildEnv('test', options.environment),
+    env: nonInteractiveEnvironment(buildChildEnv('test', options.environment)),
+    timeoutMs: 120_000,
   });
 }
 
 async function gitChecked(options: RepoOptions, cwd: string, args: readonly string[]): Promise<CommandResult> {
   return checked(await git(options, cwd, args), 'git');
+}
+
+function nonInteractiveEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...source,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    GH_PROMPT_DISABLED: '1',
+  };
 }
 
 function githubEnvironment(options: RepoOptions): NodeJS.ProcessEnv {
@@ -105,11 +116,11 @@ function githubEnvironment(options: RepoOptions): NodeJS.ProcessEnv {
     env['GH_TOKEN'] = options.githubToken;
     env['GITHUB_TOKEN'] = options.githubToken;
   }
-  return env;
+  return nonInteractiveEnvironment(env);
 }
 
 function gh(options: RepoOptions, args: readonly string[]): Promise<CommandResult> {
-  return runCommand(options.gh ?? DEFAULT_GH, args, { env: githubEnvironment(options) });
+  return runCommand(options.gh ?? DEFAULT_GH, args, { env: githubEnvironment(options), timeoutMs: 120_000 });
 }
 
 async function ghChecked(options: RepoOptions, args: readonly string[]): Promise<CommandResult> {
@@ -152,6 +163,7 @@ export async function prepareWorktree(options: RepoOptions): Promise<PreparedWor
   checked(await runCommand(options.npm ?? defaultNpmProgram(), ['ci', '--ignore-scripts'], {
     cwd: worktree,
     env: buildChildEnv('test', options.environment),
+    timeoutMs: 600_000,
   }), 'npm ci');
   return prepared;
 }
@@ -186,8 +198,20 @@ export async function pushBranch(options: RepoOptions): Promise<void> {
   if (options.githubToken !== undefined && options.githubToken !== '') {
     await ghChecked(options, ['auth', 'setup-git']);
   }
+  if (!branch.startsWith('night/')) throw new Error(`Refusing to force-push non-night branch ${branch}.`);
+  const remoteUrl = `https://github.com/${fork}.git`;
+  const remoteRef = `refs/heads/${branch}`;
+  const remote = await gitChecked(options, worktree, ['ls-remote', remoteUrl, remoteRef]);
+  const remoteLine = remote.stdout.trim();
+  const remoteSha = remoteLine === '' ? undefined : remoteLine.split(/\s+/)[0];
+  if (remoteSha !== undefined && !/^[0-9a-f]{40,64}$/i.test(remoteSha)) {
+    throw new Error('git ls-remote returned an invalid branch SHA.');
+  }
   await gitChecked(options, worktree, [
-    'push', `https://github.com/${fork}.git`, `${branch}:${branch}`,
+    'push',
+    ...(remoteSha === undefined ? [] : [`--force-with-lease=${branch}:${remoteSha}`]),
+    remoteUrl,
+    `${branch}:${branch}`,
   ]);
 }
 
@@ -196,12 +220,16 @@ async function existingPullRequest(options: RepoOptions): Promise<PullRequest | 
   const { branch, baseBranch } = paths(options);
   const owner = fork.split('/')[0]!;
   const result = await ghChecked(options, [
-    'pr', 'list', '--repo', fork, '--base', baseBranch, '--head', `${owner}:${branch}`,
-    '--state', 'open', '--json', 'number,url,isDraft', '--limit', '1',
+    'pr', 'list', '--repo', fork, '--base', baseBranch, '--head', branch,
+    '--state', 'open', '--json', 'number,url,isDraft,headRepositoryOwner', '--limit', '1',
   ]);
   const parsed: unknown = JSON.parse(result.stdout);
-  if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
-  const value = parsed[0] as Partial<PullRequest>;
+  if (!Array.isArray(parsed)) throw new Error('gh returned an invalid pull request list.');
+  const value = parsed.find((entry) => {
+    const candidate = entry as Partial<PullRequest> & { headRepositoryOwner?: { login?: unknown } };
+    return candidate.headRepositoryOwner?.login === owner;
+  }) as (Partial<PullRequest> & { headRepositoryOwner?: { login?: unknown } }) | undefined;
+  if (value === undefined) return undefined;
   if (typeof value.number !== 'number' || typeof value.url !== 'string') {
     throw new Error('gh returned an invalid pull request record.');
   }

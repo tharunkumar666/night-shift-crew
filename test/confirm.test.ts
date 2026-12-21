@@ -41,7 +41,7 @@ async function files(before: string, after: string): Promise<void> {
 }
 
 function options() {
-  return { rule: 'javascript:S3923', beforeFile, afterFile };
+  return { rule: 'javascript:S3923', beforeFile, afterFile, issueLine: 3 };
 }
 
 describe('confirmRuleChange', () => {
@@ -59,6 +59,38 @@ describe('confirmRuleChange', () => {
     expect(first.newFindings).toEqual([]);
     expect(second).toEqual(first);
   }, 30_000);
+
+  it('confirms only the reported finding when another occurrence shifts but remains', async () => {
+    const twoIssues = `export function choose(value: boolean, other: boolean): number {
+  // eslint-disable-next-line sonarjs/no-all-duplicated-branches
+  if (value) {
+    return 1;
+  } else {
+    return 1;
+  }
+  if (other) {
+    return 1;
+  } else {
+    return 1;
+  }
+}
+`;
+    const after = `// inserted line one\n// inserted line two\n${twoIssues
+      .replace('return 1;\n  } else {\n    return 1;', 'return 1;\n  } else {\n    return 2;')}`;
+    await files(twoIssues, after);
+
+    const result = await confirmRuleChange(options());
+
+    expect(result.status).toBe('confirmed');
+    expect(result.afterFindings.filter((finding) => finding.ruleId === result.eslintRule)).toHaveLength(1);
+    expect(result.newFindings).toEqual([]);
+  }, 20_000);
+
+  it('does not mistake an unchanged issue at a shifted line for a fix', async () => {
+    await files(flagged, `// inserted line one\n// inserted line two\n${flagged}`);
+    const result = await confirmRuleChange(options());
+    expect(result).toMatchObject({ status: 'not-confirmed', reason: 'after-still-flagged' });
+  }, 20_000);
 
   it('rejects a rule that still flags the changed file', async () => {
     await files(flagged, flagged);

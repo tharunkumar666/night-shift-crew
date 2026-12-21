@@ -56,6 +56,12 @@ export interface TirionRunResult {
   readonly process: TirionProcessRecord | undefined;
 }
 
+export interface TirionResultClassification {
+  readonly exitClassification?: string;
+  readonly outcome?: string;
+  readonly stopReason?: string;
+}
+
 export type ProcessInspector = (pid: number) => Promise<string | undefined>;
 export type ProcessTreeStopper = (pid: number) => Promise<void>;
 
@@ -68,14 +74,35 @@ export type LeftoverResult = 'stopped' | 'not-found' | 'not-matched';
 
 const DEFAULT_PROGRAM: CommandSpec = { executable: 'tirion' };
 
-export function classifyTirionResult(exitCode: number | null, output: string): TirionStatus {
+function statusFromText(value: string): TirionStatus | undefined {
+  const normalized = value.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-');
+  if (['success', 'succeeded', 'completed'].includes(normalized)) return 'success';
+  if (['failed', 'failure', 'error'].includes(normalized)) return 'failed';
+  if (['timeout', 'timed-out', 'deadline-exceeded'].includes(normalized)) return 'timed-out';
+  if (['connection-lost', 'connection-error', 'network-error', 'outage'].includes(normalized)) return 'connection-lost';
+  if (['usage-limit', 'rate-limit', 'quota-exceeded', 'insufficient-credit'].includes(normalized)) return 'usage-limit';
+  if (['sign-in-problem', 'authentication-failed', 'authentication-error', 'unauthorized'].includes(normalized)) return 'sign-in-problem';
+  return undefined;
+}
+
+export function classifyTirionResult(
+  exitCode: number | null,
+  stderr: string,
+  metadata: TirionResultClassification = {},
+): TirionStatus {
   if (exitCode === 0) return 'success';
   if (exitCode === 143) return 'timed-out';
   if (exitCode === 75) return 'connection-lost';
-  if (/usage limit|rate limit|quota exceeded|insufficient (?:credit|quota)|\b429\b/i.test(output)) {
+  for (const value of [metadata.exitClassification, metadata.outcome, metadata.stopReason]) {
+    if (value !== undefined) {
+      const status = statusFromText(value);
+      if (status !== undefined) return status;
+    }
+  }
+  if (/usage limit|rate limit|quota exceeded|insufficient (?:credit|quota)|\b429\b/i.test(stderr)) {
     return 'usage-limit';
   }
-  if (/not (?:logged|signed) in|login required|authentication|unauthorized|expired token|invalid (?:api key|token)|\b40[13]\b/i.test(output)) {
+  if (/not (?:logged|signed) in|login required|authentication|unauthorized|expired token|invalid (?:api key|token)|\b40[13]\b/i.test(stderr)) {
     return 'sign-in-problem';
   }
   return 'failed';
@@ -93,7 +120,7 @@ async function inspectProcess(pid: number): Promise<string | undefined> {
     isWindows
       ? [`(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('o')`]
       : ['-p', String(pid), '-o', 'lstart='],
-    { env: buildChildEnv('test') },
+    { env: buildChildEnv('test'), timeoutMs: 30_000 },
   );
   if (result.exitCode !== 0) return undefined;
   const value = result.stdout.trim();
@@ -107,7 +134,7 @@ async function stopProcessTree(pid: number): Promise<void> {
     const result = await runCommand(
       { executable: 'taskkill' },
       ['/PID', String(pid), '/T', '/F'],
-      { env: buildChildEnv('test') },
+      { env: buildChildEnv('test'), timeoutMs: 30_000 },
     );
     if (result.exitCode !== 0 && !/not found|not running/i.test(combinedOutput(result))) {
       throw new Error(`Could not stop Tirion process tree ${pid}.`);
@@ -179,30 +206,47 @@ async function readResultMetrics(resultFile: string, fallbackModel: string): Pro
   model: string;
   tokenCounts: TokenCounts | undefined;
   costUsd: number | undefined;
+  classification: TirionResultClassification;
 }> {
   let parsed: Record<string, unknown> | undefined;
   try {
     parsed = asRecord(JSON.parse(await readFile(resultFile, 'utf8')));
   } catch {
-    return { model: fallbackModel, tokenCounts: undefined, costUsd: undefined };
+    return { model: fallbackModel, tokenCounts: undefined, costUsd: undefined, classification: {} };
   }
 
   const usage = asRecord(parsed?.['usage']) ?? asRecord(parsed?.['tokenUsage']);
-  const input = numberField(usage ?? parsed, ['inputTokens', 'input_tokens', 'promptTokens']);
-  const output = numberField(usage ?? parsed, ['outputTokens', 'output_tokens', 'completionTokens']);
-  const total = numberField(usage ?? parsed, ['totalTokens', 'total_tokens']) ??
+  const session = asRecord(usage?.['session']);
+  const input = numberField(session, ['input_tokens']) ??
+    numberField(usage ?? parsed, ['inputTokens', 'input_tokens', 'promptTokens']);
+  const output = numberField(session, ['output_tokens']) ??
+    numberField(usage ?? parsed, ['outputTokens', 'output_tokens', 'completionTokens']);
+  const total = numberField(session, ['total_tokens']) ??
+    numberField(usage ?? parsed, ['totalTokens', 'total_tokens']) ??
     (input !== undefined && output !== undefined ? input + output : undefined);
   const tokenCounts = input !== undefined && output !== undefined && total !== undefined
     ? { input, output, total }
     : undefined;
+  const micros = numberField(session, ['estimated_usd_micros']);
   const costRecord = asRecord(parsed?.['cost']);
-  const costUsd = numberField(parsed, ['costUsd', 'cost_usd', 'cost']) ??
-    numberField(usage, ['costUsd', 'cost_usd', 'cost']) ??
-    numberField(costRecord, ['totalUsd', 'total_usd', 'usd']);
-  const model = typeof parsed?.['model'] === 'string'
-    ? parsed['model']
-    : typeof parsed?.['baseModel'] === 'string' ? parsed['baseModel'] : fallbackModel;
-  return { model, tokenCounts, costUsd };
+  const costUsd = micros !== undefined
+    ? micros / 1_000_000
+    : numberField(parsed, ['costUsd', 'cost_usd', 'cost']) ??
+      numberField(usage, ['costUsd', 'cost_usd', 'cost']) ??
+      numberField(costRecord, ['totalUsd', 'total_usd', 'usd']);
+  const model = typeof parsed?.['effective_model'] === 'string'
+    ? parsed['effective_model']
+    : typeof parsed?.['model'] === 'string'
+      ? parsed['model']
+      : typeof parsed?.['baseModel'] === 'string' ? parsed['baseModel'] : fallbackModel;
+  const classification: TirionResultClassification = {
+    ...(typeof parsed?.['exit_classification'] === 'string'
+      ? { exitClassification: parsed['exit_classification'] }
+      : {}),
+    ...(typeof parsed?.['outcome'] === 'string' ? { outcome: parsed['outcome'] } : {}),
+    ...(typeof parsed?.['stop_reason'] === 'string' ? { stopReason: parsed['stop_reason'] } : {}),
+  };
+  return { model, tokenCounts, costUsd, classification };
 }
 
 export async function runTirion(options: TirionRunOptions): Promise<TirionRunResult> {
@@ -231,21 +275,26 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
     cwd: options.worktree,
     env: buildChildEnv('tirion', options.environment),
     detached: process.platform !== 'win32',
+    timeoutMs: (options.timeoutSeconds + 60) * 1000,
   });
 
   let record: TirionProcessRecord | undefined;
   const pid = started.child.pid;
   if (pid !== undefined) {
-    const inspectedStart = await (options.inspectProcess ?? inspectProcess)(pid);
     record = {
       version: 1,
       pid,
-      startedAt: inspectedStart ?? new Date().toISOString(),
-      startTimeVerified: inspectedStart !== undefined,
+      startedAt: new Date().toISOString(),
+      startTimeVerified: false,
       worktree: options.worktree,
     };
     try {
       await atomicWriteFile(options.processRecordFile, `${JSON.stringify(record, null, 2)}\n`);
+      const inspectedStart = await (options.inspectProcess ?? inspectProcess)(pid).catch(() => undefined);
+      if (inspectedStart !== undefined) {
+        record = { ...record, startedAt: inspectedStart, startTimeVerified: true };
+        await atomicWriteFile(options.processRecordFile, `${JSON.stringify(record, null, 2)}\n`);
+      }
       await options.onProcessStart?.(record);
     } catch (error) {
       await (options.stopTree ?? stopProcessTree)(pid).catch(() => undefined);
@@ -259,9 +308,9 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
     await rm(options.processRecordFile, { force: true });
   }
   const output = combinedOutput(result) || result.error?.message || '';
-  const metrics = await readResultMetrics(options.resultFile, options.model);
+  const { classification, ...metrics } = await readResultMetrics(options.resultFile, options.model);
   return {
-    status: classifyTirionResult(result.exitCode, output),
+    status: result.timedOut ? 'timed-out' : classifyTirionResult(result.exitCode, result.stderr, classification),
     exitCode: result.exitCode,
     output,
     ...metrics,
