@@ -1,0 +1,90 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { confirmRuleChange } from '../src/confirm.js';
+
+let directory: string;
+let beforeFile: string;
+let afterFile: string;
+
+const flagged = `export function choose(value: boolean): number {
+  // eslint-disable-next-line sonarjs/no-all-duplicated-branches
+  if (value) {
+    return 1;
+  } else {
+    return 1;
+  }
+}
+`;
+const fixed = `export function choose(value: boolean): number {
+  if (value) {
+    return 1;
+  } else {
+    return 2;
+  }
+}
+`;
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'night confirm files '));
+  beforeFile = join(directory, 'before file.ts');
+  afterFile = join(directory, 'after file.ts');
+});
+afterEach(async () => {
+  await rm(directory, { recursive: true, force: true });
+});
+
+async function files(before: string, after: string): Promise<void> {
+  await writeFile(beforeFile, before);
+  await writeFile(afterFile, after);
+}
+
+function options() {
+  return { rule: 'javascript:S3923', beforeFile, afterFile };
+}
+
+describe('confirmRuleChange', () => {
+  it('confirms a fix twice and ignores inline disable comments in paths with spaces', async () => {
+    await files(flagged, fixed);
+
+    const first = await confirmRuleChange(options());
+    const second = await confirmRuleChange(options());
+
+    expect(first.status).toBe('confirmed');
+    expect(first.reason).toBeUndefined();
+    expect(first.eslintRule).toBe('sonarjs/no-all-duplicated-branches');
+    expect(first.beforeFindings.some((finding) => finding.ruleId === first.eslintRule)).toBe(true);
+    expect(first.afterFindings).toEqual([]);
+    expect(first.newFindings).toEqual([]);
+    expect(second).toEqual(first);
+  }, 30_000);
+
+  it('rejects a rule that still flags the changed file', async () => {
+    await files(flagged, flagged);
+    const result = await confirmRuleChange(options());
+    expect(result).toMatchObject({ status: 'not-confirmed', reason: 'after-still-flagged' });
+  }, 20_000);
+
+  it('rejects a change when the original issue cannot be reproduced', async () => {
+    await files(fixed, fixed);
+    const result = await confirmRuleChange(options());
+    expect(result).toMatchObject({ status: 'not-confirmed', reason: 'before-not-flagged' });
+  }, 20_000);
+
+  it('rejects new findings even when the target issue is gone', async () => {
+    await files(flagged, `${fixed}\nexport const broken = ;\n`);
+    const result = await confirmRuleChange(options());
+    expect(result).toMatchObject({ status: 'not-confirmed', reason: 'new-findings' });
+    expect(result.newFindings.length).toBeGreaterThan(0);
+  }, 20_000);
+
+  it.each(['javascript:S999999', 'python:S3923'])('returns cannot check for unsupported rule %s', async (rule) => {
+    await files(flagged, fixed);
+    const result = await confirmRuleChange({ ...options(), rule });
+    expect(result).toMatchObject({
+      status: 'cannot check', reason: 'unsupported-rule', eslintRule: undefined,
+      beforeFindings: [], afterFindings: [], newFindings: [],
+    });
+  });
+});
