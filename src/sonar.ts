@@ -27,13 +27,13 @@ export type CommitGateResult =
   | {
       readonly status: 'passed';
       readonly commit: string;
-      readonly analysisId: string;
+      readonly analysisId: string | undefined;
       readonly conditions: readonly Record<string, unknown>[];
     }
   | {
       readonly status: 'failed';
       readonly commit: string;
-      readonly analysisId: string;
+      readonly analysisId: string | undefined;
       readonly gateStatus: string;
       readonly conditions: readonly Record<string, unknown>[];
     }
@@ -67,6 +67,17 @@ interface IssuePage {
   readonly issues?: unknown;
   readonly paging?: {
     readonly total?: unknown;
+  };
+}
+
+interface PullRequestList {
+  readonly pullRequests?: unknown;
+}
+
+interface PullRequest {
+  readonly key?: unknown;
+  readonly commit?: {
+    readonly sha?: unknown;
   };
 }
 
@@ -146,8 +157,12 @@ export class SonarClient {
     throw new Error('SonarQube issue search exceeded the 10,000-result paging window.');
   }
 
-  /** Return a gate verdict only after an analysis whose revision exactly equals the requested commit. */
+  /** Return a gate verdict only after proving that the requested commit is still current. */
   async qualityGateForCommit(query: CommitGateQuery): Promise<CommitGateResult> {
+    if (query.pullRequest !== undefined) {
+      return await this.#qualityGateForPullRequest(query, query.pullRequest);
+    }
+
     const analysis = await this.#findAnalysis(query);
     if (analysis === undefined) {
       return { status: 'no-answer', commit: query.commit, analysisId: undefined, reason: 'not-found' };
@@ -155,14 +170,50 @@ export class SonarClient {
 
     const analysisId = analysis.key as string;
     const response = await this.#request<GateResponse>('/api/qualitygates/project_status', { analysisId });
+    return this.#gateResult(response, query, analysisId);
+  }
+
+  async #qualityGateForPullRequest(query: CommitGateQuery, pullRequest: string): Promise<CommitGateResult> {
+    const initial = await this.#findPullRequest(query.projectKey, pullRequest);
+    if (initial === undefined) {
+      return { status: 'no-answer', commit: query.commit, analysisId: undefined, reason: 'not-found' };
+    }
+    if (initial.commit?.sha !== query.commit) {
+      return { status: 'no-answer', commit: query.commit, analysisId: undefined, reason: 'commit-mismatch' };
+    }
+
+    const response = await this.#request<GateResponse>('/api/qualitygates/project_status', {
+      projectKey: query.projectKey,
+      pullRequest,
+    });
+
+    const current = await this.#findPullRequest(query.projectKey, pullRequest);
+    if (current === undefined) {
+      return { status: 'no-answer', commit: query.commit, analysisId: undefined, reason: 'not-found' };
+    }
+    if (current.commit?.sha !== query.commit) {
+      return { status: 'no-answer', commit: query.commit, analysisId: undefined, reason: 'commit-mismatch' };
+    }
+
+    return this.#gateResult(response, query);
+  }
+
+  #gateResult(response: GateResponse, query: CommitGateQuery, expectedAnalysisId?: string): CommitGateResult {
     const projectStatus = response.projectStatus;
+    const analysisId = expectedAnalysisId ?? (typeof projectStatus?.analysisId === 'string'
+      ? projectStatus.analysisId
+      : undefined);
     if (projectStatus === undefined) {
       return { status: 'no-answer', commit: query.commit, analysisId, reason: 'not-ready' };
     }
     if (projectStatus.revision !== undefined && projectStatus.revision !== query.commit) {
       return { status: 'no-answer', commit: query.commit, analysisId, reason: 'commit-mismatch' };
     }
-    if (projectStatus.analysisId !== undefined && projectStatus.analysisId !== analysisId) {
+    if (
+      expectedAnalysisId !== undefined &&
+      projectStatus.analysisId !== undefined &&
+      projectStatus.analysisId !== expectedAnalysisId
+    ) {
       return { status: 'no-answer', commit: query.commit, analysisId, reason: 'analysis-mismatch' };
     }
 
@@ -229,7 +280,6 @@ export class SonarClient {
         project: query.projectKey,
         ps: String(pageSize),
         p: String(pageNumber),
-        ...(query.pullRequest === undefined ? {} : { pullRequest: query.pullRequest }),
       });
       const analyses = Array.isArray(page.analyses) ? page.analyses as Analysis[] : [];
       const match = analyses.find((analysis) => analysis.revision === query.commit);
@@ -249,6 +299,14 @@ export class SonarClient {
     }
 
     return undefined;
+  }
+
+  async #findPullRequest(projectKey: string, pullRequest: string): Promise<PullRequest | undefined> {
+    const response = await this.#request<PullRequestList>('/api/project_pull_requests/list', { project: projectKey });
+    const pullRequests = Array.isArray(response.pullRequests)
+      ? response.pullRequests as PullRequest[]
+      : [];
+    return pullRequests.find((entry) => entry.key === pullRequest);
   }
 
   async #request<T>(path: string, parameters: Readonly<Record<string, string>>): Promise<T> {

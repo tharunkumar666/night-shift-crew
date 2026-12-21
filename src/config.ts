@@ -66,7 +66,7 @@ function positiveInteger(source: Environment, name: string, fallback: number): n
 }
 
 function hostUrl(source: Environment): string {
-  const raw = text(source, 'SONAR_HOST_URL') ?? 'https://sonarcloud.io';
+  const raw = text(source, 'SONAR_HOST_URL') ?? 'https://sonarqube.us';
   let parsed: URL;
   try {
     parsed = new URL(raw);

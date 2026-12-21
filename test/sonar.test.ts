@@ -68,14 +68,14 @@ describe('SonarClient commit quality gates', () => {
         projectStatus: { status: 'OK', analysisId: 'analysis-1', revision: commit, conditions: [{ status: 'OK' }] },
       }));
 
-    const result = await makeClient(fetchMock).qualityGateForCommit({ projectKey: 'project', commit, pullRequest: '7' });
+    const result = await makeClient(fetchMock).qualityGateForCommit({ projectKey: 'project', commit });
 
     expect(result).toEqual({
       status: 'passed', commit, analysisId: 'analysis-1', conditions: [{ status: 'OK' }],
     });
     const gateUrl = new URL(String(fetchMock.mock.calls[1]?.[0]));
     expect(gateUrl.searchParams.get('analysisId')).toBe('analysis-1');
-    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get('pullRequest')).toBe('7');
+    expect(new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get('pullRequest')).toBeNull();
   });
 
   it.each([{ requested: 'old-commit' }, { requested: commit.slice(0, 12) }])('ignores a result for $requested', async ({ requested }) => {

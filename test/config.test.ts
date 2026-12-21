@@ -11,7 +11,7 @@ describe('loadConfig', () => {
       tirion: 'qwen.qwen3-coder-next',
     });
     expect(config.aws.region).toBe('ap-southeast-2');
-    expect(config.sonar.hostUrl).toBe('https://sonarcloud.io');
+    expect(config.sonar.hostUrl).toBe('https://sonarqube.us');
     expect(config.runsDirectory).toBe('runs');
     expect(config.limits).toEqual({
       maxTirionRuns: 50,
