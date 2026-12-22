@@ -84,6 +84,12 @@ function positiveInteger(source: Environment, name: string, fallback: number): n
   return value;
 }
 
+export function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end -= 1;
+  return url.slice(0, end);
+}
+
 function hostUrl(source: Environment): string {
   const raw = text(source, 'SONAR_HOST_URL') ?? 'https://sonarqube.us';
   let parsed: URL;
@@ -103,7 +109,7 @@ function hostUrl(source: Environment): string {
     throw new Error('Environment variable SONAR_HOST_URL must be an HTTP(S) origin without credentials, query, or fragment.');
   }
 
-  return raw.replace(/\/+$/, '');
+  return withoutTrailingSlashes(raw);
 }
 
 /** Read configuration from an already-loaded environment. This function never opens a .env file. */

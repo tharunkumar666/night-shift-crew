@@ -88,6 +88,14 @@ describe('RunLogger', () => {
     expect(mirror.mock.calls.map(([line]) => `${line}\n`).join('')).toBe(contents);
   });
 
+  it('redacts named secrets anywhere in a line and stays fast on long lines', () => {
+    expect(redactText('foo: MY_API_KEY=abc next')).toBe(`foo: MY_API_KEY=${REDACTED} next`);
+    expect(redactText('{"db_password": "a b", "input_tokens": 12}')).toBe(`{"db_password": ${REDACTED}, "input_tokens": 12}`);
+    const started = performance.now();
+    redactText(`${'a'.repeat(200_000)} ${'token'.repeat(20_000)}`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('retargets the same logger without losing its clock, mirror, or redaction', () => {
     const mirror = vi.fn();
     const logger = new RunLogger({

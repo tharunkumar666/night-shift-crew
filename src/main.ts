@@ -308,6 +308,7 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
       },
       sonar: dependencies.sonar,
       projectKey: required.projectKey,
+      gate: { timeoutMs: config.limits.gateTimeoutMs, pollIntervalMs: config.limits.gatePollIntervalMs },
       tools,
       waiting,
       sleep: jobSleep,

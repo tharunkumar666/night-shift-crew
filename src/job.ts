@@ -1,7 +1,6 @@
 import {
   AgentWorkflowRunner,
   OmegaRuntime,
-  ProviderRegistry,
   ToolRegistry,
   agentStep,
   defineWorkflow,
@@ -71,6 +70,7 @@ export interface JobOptions {
   readonly waiting?: WaitingPolicy;
   readonly sleep?: Sleep;
   readonly maxTotalWaitMs?: number;
+  readonly gate?: { readonly timeoutMs: number; readonly pollIntervalMs: number };
   readonly shouldStop?: () => boolean;
 }
 
@@ -199,6 +199,7 @@ function defaultTools(options: JobOptions): JobTools {
       projectKey,
       commit,
       pullRequest,
+      ...options.gate,
     }),
     ready: markPullRequestReady,
   };

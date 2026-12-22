@@ -9,7 +9,7 @@ describe('project process and CI configuration', () => {
     const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
     const attributes = await readFile(new URL('../.gitattributes', import.meta.url), 'utf8');
 
-    expect(workflow).toContain('SonarSource/sonarqube-scan-action@v9');
+    expect(workflow).toMatch(/SonarSource\/sonarqube-scan-action@[0-9a-f]{40} # v9/);
     expect(workflow).toContain('SONAR_REGION: us');
     expect(attributes).toBe('* text=auto eol=lf\n');
   });

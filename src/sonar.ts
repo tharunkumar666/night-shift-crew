@@ -1,3 +1,5 @@
+import { withoutTrailingSlashes } from './config.js';
+
 export interface SonarIssue {
   readonly key: string;
   readonly rule: string;
@@ -118,7 +120,7 @@ export class SonarClient {
   readonly #fetch: typeof globalThis.fetch;
 
   constructor(options: SonarClientOptions) {
-    this.#hostUrl = options.hostUrl.replace(/\/+$/, '');
+    this.#hostUrl = withoutTrailingSlashes(options.hostUrl);
     this.#token = options.token;
     const fetcher = options.fetch ?? globalThis.fetch;
     if (fetcher === undefined) {

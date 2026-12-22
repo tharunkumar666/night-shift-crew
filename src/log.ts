@@ -8,7 +8,8 @@ const SENSITIVE_KEY = /token|secret|password|passwd|authorization|credential|api
 const TOKEN_COUNT_KEY = /^(?:input|output|total)[_-]?tokens$/i;
 const TOKEN_COUNT_ASSIGNMENT = /^(?:input|output|total)[_-]?tokens["']?\s*[:=]\s*\d+$/i;
 const AUTHORIZATION_SECRET = /(\bAuthorization\b["']?\s*[:=]\s*)(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi;
-const INLINE_SECRET = /([A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|AUTHORIZATION|CREDENTIAL|API[-_]?KEY|ACCESS[-_]?KEY)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi;
+// Starts only at the beginning of a name, so a long log line cannot make this slow.
+const INLINE_SECRET = /(?<![\w-])(?=[\w-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|AUTHORIZATION|CREDENTIAL|API[-_]?KEY|ACCESS[-_]?KEY))([\w-]+["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi;
 const BEARER_SECRET = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 
 export function redactText(message: string, secrets: Iterable<string> = []): string {

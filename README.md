@@ -1,0 +1,69 @@
+# Night Shift Crew
+
+A small team of AI agents that fixes SonarQube issues overnight and leaves you pull requests to review in the morning.
+
+Every code change is made by [Tirion](https://github.com/tirioncode/tirion), Sonar's coding agent. The crew around it runs on [Omega](https://docs.futureagi.com/docs/omega). A pull request is marked ready only when the tests pass, the original issue is gone, and the SonarQube quality gate passes on that exact commit. Nothing is ever merged automatically.
+
+Built for the WeMakeDevs Night Shift hackathon, December 2026.
+
+## The crew
+
+| Agent | Job |
+|---|---|
+| Scout | Reads open SonarQube issues, picks ones we can check locally, writes a short brief |
+| Fixer | Hands one issue to Tirion on its own branch |
+| Verifier | Runs the tests, checks the issue is gone, opens a draft PR, waits for the quality gate |
+| Reviewer | Reads the real diff and can reject it. A stronger model repeats this as the final check |
+| Reporter | Writes `report.md` from the saved results |
+
+Scout, Reviewer and the final check use AI models through Omega. Fixer runs Tirion. Verifier and Reporter are plain code, so a model can reject a change but can never pass one on its own.
+
+## One job
+
+`prepare → fix → test → confirm → review → publish → gate → final → record`
+
+- Each step is saved to disk. After a crash or power cut, the crew continues from the last saved step.
+- A rejected fix gets one more try, with the reasons. Then it is dropped and listed in the report.
+- `confirm` runs Sonar's own rule from `eslint-plugin-sonarjs` before and after the change.
+
+## Safety limits
+
+- One file and at most 40 changed lines per fix. No new, deleted or renamed files.
+- Changes to tests, docs, built files, packages, CI or SonarQube settings are refused.
+- Hiding an issue with `NOSONAR`, `eslint-disable` or `@ts-ignore` is refused.
+- PRs go only to your own fork.
+- Tirion and the target's tests never receive the SonarQube or GitHub tokens. Logs remove secrets.
+
+## Run it
+
+You need Node.js 22.18 or later, Git, the [GitHub CLI](https://cli.github.com) (signed in), Tirion, and a fork that SonarQube Cloud already analyses. Preflight's power and restart checks need Windows.
+
+1. Install the packages: `npm ci`
+2. Copy `.env.example` to `.env` and fill in at least:
+
+   | Setting | What it is |
+   |---|---|
+   | `AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION` | Amazon Bedrock access for the models |
+   | `NVIDIA_API_KEY` | Backup model for Scout and Reviewer |
+   | `SONAR_HOST_URL`, `SONAR_TOKEN`, `SONAR_PROJECT_KEY` | The SonarQube project of the fork |
+   | `TARGET_FORK` | The fork, as `owner/repo` |
+   | `TARGET_REPO`, `TARGET_BASE_BRANCH` | Its local folder and main branch |
+
+3. Give Tirion a settings file with a Bedrock profile, and point `TIRION_SETTINGS_PATH` at it. The default is `../tirion-config/settings.toml`.
+4. Check everything is ready: `npm run preflight`
+5. Start the night: `npm start`
+
+It works for 6.5 hours, looking for new issues every 20 minutes. The log and report are in `runs/<start time>/`. To resume after a crash, run `npm start` again.
+
+## Tests
+
+`npm run typecheck` and `npm run test:coverage`. One test kills the crew during a fix, restarts it, and checks that no finished step ran twice. GitHub Actions runs both, then a SonarQube scan.
+
+## Tools used to build this
+
+- **Tirion** is the main tool. It wrote the crew's code from the prompts in [docs/PLAN.md](docs/PLAN.md).
+- **Claude Code** planned the work, wrote those prompts and reviewed the result. It also wrote some fixes directly, including the diff reading, path handling, safety limits and this README. Those commits are marked `Co-Authored-By: Claude`.
+
+## License
+
+[MIT](LICENSE)

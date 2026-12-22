@@ -109,8 +109,9 @@ export function parseReviewVerdict(value: unknown): ReviewVerdict {
     ? value
     : JSON.stringify(value);
   // Models often wrap JSON in a Markdown code fence. Anything else around it is still refused.
-  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(text);
-  const parsed: unknown = JSON.parse(fenced?.[1] ?? text);
+  const trimmed = text.trim();
+  const fenced = trimmed.startsWith('```') && trimmed.endsWith('```') && trimmed.length > 6;
+  const parsed: unknown = JSON.parse(fenced ? trimmed.slice(3, -3).replace(/^json\b/i, '') : trimmed);
   if (typeof parsed !== 'object' || parsed === null) throw new Error('Agent verdict is not an object.');
   const verdict = (parsed as { verdict?: unknown }).verdict;
   const reasons = (parsed as { reasons?: unknown }).reasons;
