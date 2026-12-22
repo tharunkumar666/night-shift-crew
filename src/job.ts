@@ -35,6 +35,15 @@ import { Store } from './store.js';
 import { runTirion, type TirionRunOptions, type TirionRunResult } from './tirion.js';
 import { WaitingPolicy, retryDelayMs, type Sleep, type WaitReason } from './waiting.js';
 
+export class JobStoppedError extends Error {
+  constructor() {
+    super('Job stopped at a checkpoint boundary.');
+    this.name = 'JobStoppedError';
+  }
+}
+
+export const FIX_STEP_INSTRUCTIONS = 'Fix exactly this one SonarQube issue in this one file with the smallest change that keeps behaviour the same. Do not edit any other file, add dependencies, run git commit or git push, or open .env. If previousRejectionReasons is not empty, address them.';
+
 export interface JobTools {
   prepare(options: RepoOptions): Promise<PreparedWorktree>;
   fix(options: TirionRunOptions): Promise<TirionRunResult>;
@@ -62,6 +71,7 @@ export interface JobOptions {
   readonly waiting?: WaitingPolicy;
   readonly sleep?: Sleep;
   readonly maxTotalWaitMs?: number;
+  readonly shouldStop?: () => boolean;
 }
 
 export type JobStatus = 'ready' | 'dropped' | 'final-check-not-done' | 'retry' | 'deferred';
@@ -196,6 +206,10 @@ function tools(options: JobOptions): JobTools {
   return { ...defaultTools(options), ...options.tools };
 }
 
+function checkStopped(options: JobOptions): void {
+  if (options.shouldStop?.() === true) throw new JobStoppedError();
+}
+
 function accepted(step: string): StepOutcome {
   return { step, accepted: true, reasons: [] };
 }
@@ -297,6 +311,7 @@ export async function runJobTry(
   rejectionReasons: readonly string[],
   options: JobOptions,
 ): Promise<JobResult> {
+  checkStopped(options);
   const runId = `${brief.key}:try-${tryNumber}`;
   const state: TryState = {
     worktree: undefined,
@@ -318,6 +333,7 @@ export async function runJobTry(
       codeSnippet: codeSnippet(beforeContents, brief.line),
     },
     rejectionReasons: [...rejectionReasons],
+    brief: brief.brief,
   };
   const { workflow, toolRegistry } = jobWorkflow(brief, tryNumber, rejectionReasons, beforeContents, options, state);
   const runtime = new OmegaRuntime({ tools: toolRegistry, providers: options.agents.providers });
@@ -350,6 +366,7 @@ export async function runJobTry(
           { input: saved.checkpoint.state['input'] ?? input },
           { checkpoint: saved.checkpoint },
         );
+    checkStopped(options);
     if (run.status === 'succeeded') {
       if (run.output === null || run.output === undefined) {
         throw new Error(`Workflow returned no output: ${JSON.stringify(run)}`);
@@ -438,6 +455,7 @@ function jobWorkflow(
     description: 'Create a clean worktree with an idempotency key.',
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
+      checkStopped(options);
       const prepared = await dependencies.prepare(options.repo);
       state.worktree = prepared.worktree;
       state.baseBranch = prepared.baseBranch;
@@ -453,15 +471,16 @@ function jobWorkflow(
     description: 'Run Tirion and commit with an idempotency key.',
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
+      checkStopped(options);
       if (state.worktree === undefined) throw new Error('prepare did not provide a worktree.');
-      const prompt = JSON.stringify({
+      const prompt = `${FIX_STEP_INSTRUCTIONS}\n${JSON.stringify({
         file: brief.path,
         line: brief.line,
         ruleKey: brief.rule,
         ruleMessage: brief.message,
         codeSnippet: codeSnippet(beforeContents, brief.line),
         previousRejectionReasons: [...rejectionReasons],
-      });
+      }, null, 2)}`;
       const result = await dependencies.fix({
         ...options.tirion,
         worktree: state.worktree,
@@ -492,6 +511,7 @@ function jobWorkflow(
     description: 'Run the target tests with an idempotency key.',
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
+      checkStopped(options);
       if (state.worktree === undefined) throw new Error('prepare did not provide a worktree.');
       const result = await dependencies.test(state.worktree);
       return result.exitCode === 0
@@ -504,6 +524,7 @@ function jobWorkflow(
     description: 'Confirm the reported issue is gone with an idempotency key.',
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
+      checkStopped(options);
       if (state.worktree === undefined) throw new Error('prepare did not provide a worktree.');
       const result = await dependencies.confirm(
         brief.rule,
@@ -522,6 +543,7 @@ function jobWorkflow(
     description: 'Push and open or reuse a draft PR with an idempotency key.',
     inputSchema: { idempotencyKey: 'string', review: 'string' },
     execute: async ({ review }) => {
+      checkStopped(options);
       if (review !== undefined && review !== null && review !== '') {
         const verdict = parseReviewVerdict(review);
         if (verdict.verdict === 'reject') return save('review', rejected('review', verdict.reasons));
@@ -541,6 +563,7 @@ function jobWorkflow(
     description: 'Wait for the exact-commit SonarQube gate with an idempotency key.',
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
+      checkStopped(options);
       if (state.commitSha === undefined || state.pullRequest === undefined) {
         throw new Error('publish did not provide gate evidence.');
       }
@@ -556,6 +579,7 @@ function jobWorkflow(
     description: 'Record ready, retry, dropped, or incomplete final-check evidence.',
     inputSchema: { idempotencyKey: 'string', review: 'string', final: 'string' },
     execute: async ({ review, final }) => {
+      checkStopped(options);
       const raw = final ?? review;
       const finalCheckNotDone = typeof raw === 'object' && raw !== null &&
         (raw as { finalCheckNotDone?: unknown }).finalCheckNotDone === true;

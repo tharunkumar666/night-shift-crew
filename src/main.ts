@@ -1,0 +1,454 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  OmegaRuntime,
+  type AgentWorkflowCheckpoint,
+} from '@future-agi/omega-core';
+import {
+  CrewAgents,
+  createProviderRegistry,
+  recordHandoff,
+  type ScoutBrief,
+} from './agents.js';
+import {
+  configuredSecrets,
+  loadConfig,
+  type CrewConfig,
+  type Environment,
+} from './config.js';
+import {
+  runJob,
+  runJobTry,
+  JobStoppedError,
+  type JobOptions,
+  type JobResult,
+  type JobTools,
+} from './job.js';
+import { acquireCrewLock, CrewLockError, type CrewLock } from './lock.js';
+import { RunLogger, redactText } from './log.js';
+import { renderReport, type NightRunState } from './report.js';
+import { SonarClient } from './sonar.js';
+import { Store, atomicWriteFile } from './store.js';
+import { runTirion } from './tirion.js';
+import { WaitingPolicy, type Sleep } from './waiting.js';
+
+export interface CrewDependencies {
+  readonly config: CrewConfig;
+  readonly environment: Environment;
+  readonly store: Store;
+  readonly logger: RunLogger;
+  readonly agents: CrewAgents;
+  readonly sonar: SonarClient;
+  readonly tools?: Partial<JobTools>;
+  readonly scout?: (sonar: SonarClient, projectKey: string) => Promise<ScoutBrief[]>;
+  readonly now?: () => number;
+  readonly sleep?: Sleep;
+}
+
+export interface CrewDependencyContext extends CrewDependencies {
+  readonly runDirectory: string;
+}
+
+export interface CrewRunResult {
+  readonly state: NightRunState;
+  readonly exitCode: number;
+}
+
+interface CheckpointInput {
+  readonly issue?: {
+    readonly file?: unknown;
+    readonly line?: unknown;
+    readonly ruleKey?: unknown;
+    readonly ruleMessage?: unknown;
+  };
+  readonly rejectionReasons?: unknown;
+  readonly brief?: unknown;
+}
+
+class ShutdownRequested extends Error {}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function requiredConfig(config: CrewConfig): { projectKey: string; fork: string; sourceRepo: string } {
+  const projectKey = config.sonar.projectKey;
+  const fork = config.github.targetFork;
+  const sourceRepo = config.target.sourceRepo;
+  if (projectKey === undefined) throw new Error('SONAR_PROJECT_KEY is required.');
+  if (fork === undefined) throw new Error('TARGET_FORK is required.');
+  if (sourceRepo === undefined) throw new Error('TARGET_REPO is required.');
+  return { projectKey, fork, sourceRepo };
+}
+
+function statePath(config: CrewConfig, date: string): string {
+  return join(config.run.stateDirectory, 'nights', `${date}.json`);
+}
+
+async function loadState(config: CrewConfig, date: string): Promise<NightRunState | undefined> {
+  let contents: string;
+  try {
+    contents = await readFile(statePath(config, date), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const value = JSON.parse(contents) as NightRunState;
+  if (
+    value.version !== 1 || value.date !== date || typeof value.startedAt !== 'string' ||
+    !Number.isSafeInteger(value.tirionRuns) || value.tirionRuns < 0 ||
+    typeof value.waitingMs !== 'number' || !Array.isArray(value.jobs) || !Array.isArray(value.crashes)
+  ) throw new Error('Night run state is invalid.');
+  return value;
+}
+
+function issueKey(key: string): string {
+  if (/^[A-Za-z0-9._-]+$/.test(key) && key !== '.' && key !== '..') return key;
+  const slug = key.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 80) || 'issue';
+  const digest = createHash('sha256').update(key).digest('hex').slice(0, 10);
+  return `${slug}-${digest}`;
+}
+
+function checkpointInput(checkpoint: AgentWorkflowCheckpoint): CheckpointInput {
+  const input = checkpoint.state['input'];
+  return typeof input === 'object' && input !== null ? input as CheckpointInput : {};
+}
+
+function briefFromCheckpoint(
+  record: { runId: string; checkpoint: AgentWorkflowCheckpoint },
+  projectKey: string,
+): { brief: ScoutBrief; tryNumber: 1 | 2; rejectionReasons: readonly string[] } {
+  const match = /^(.*):try-(1|2)$/.exec(record.runId);
+  const input = checkpointInput(record.checkpoint);
+  const issue = input.issue;
+  if (match === null || issue === undefined) throw new Error(`Cannot restore job from checkpoint ${record.runId}.`);
+  if (
+    typeof issue.file !== 'string' || typeof issue.line !== 'number' ||
+    typeof issue.ruleKey !== 'string' || typeof issue.ruleMessage !== 'string'
+  ) throw new Error(`Checkpoint ${record.runId} has invalid issue data.`);
+  const rejectionReasons = Array.isArray(input.rejectionReasons)
+    ? input.rejectionReasons.filter((reason): reason is string => typeof reason === 'string')
+    : [];
+  return {
+    brief: {
+      key: match[1]!,
+      path: issue.file,
+      component: `${projectKey}:${issue.file}`,
+      line: issue.line,
+      rule: issue.ruleKey,
+      message: issue.ruleMessage,
+      brief: typeof input.brief === 'string' ? input.brief : `Resume the saved fix for ${issue.ruleKey}.`,
+    },
+    tryNumber: match[2] === '2' ? 2 : 1,
+    rejectionReasons,
+  };
+}
+
+export async function createCrewDependencies(environment: Environment = process.env): Promise<CrewDependencies> {
+  const config = loadConfig(environment);
+  const date = new Date().toISOString().slice(0, 10);
+  const runDirectory = join(config.runsDirectory, date);
+  const logger = new RunLogger({
+    filePath: join(runDirectory, 'night.log'),
+    secrets: configuredSecrets(config),
+    mirror: (line) => { console.log(line); },
+  });
+  const store = new Store(config.run.stateDirectory);
+  const providers = createProviderRegistry(environment, logger);
+  const runtime = new OmegaRuntime({ providers });
+  const agents = new CrewAgents(runtime, providers, config.models);
+  const sonar = new SonarClient({
+    hostUrl: config.sonar.hostUrl,
+    ...(config.sonar.token === undefined ? {} : { token: config.sonar.token }),
+  });
+  const base: CrewDependencyContext = { config, environment, store, logger, agents, sonar, runDirectory };
+  const modulePath = environment['CREW_DEPENDENCIES_MODULE'];
+  if (modulePath === undefined || modulePath.trim() === '') return base;
+  const loaded: unknown = await import(pathToFileURL(resolve(modulePath)).href);
+  const factory = (loaded as { createCrewDependencies?: unknown }).createCrewDependencies;
+  if (typeof factory !== 'function') throw new Error('CREW_DEPENDENCIES_MODULE must export createCrewDependencies.');
+  const overrides = await (factory as (context: CrewDependencyContext) => Promise<Partial<CrewDependencies>> | Partial<CrewDependencies>)(base);
+  return { ...base, ...overrides };
+}
+
+export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunResult> {
+  const { config, store, logger } = dependencies;
+  const now = dependencies.now ?? Date.now;
+  const date = new Date(now()).toISOString().slice(0, 10);
+  const runDirectory = join(config.runsDirectory, date);
+  const secrets = configuredSecrets(config);
+  const previousState = await loadState(config, date);
+  let state: NightRunState = previousState ?? {
+    version: 1,
+    date,
+    startedAt: new Date(now()).toISOString(),
+    cleanExit: false,
+    tirionRuns: 0,
+    waitingMs: 0,
+    jobs: [],
+    crashes: [],
+  };
+  let lock: CrewLock | undefined;
+  let exitCode = 0;
+  let stopRequested = false;
+  let stopReason = 'deadline reached';
+  const waiters = new Set<() => void>();
+
+  const persist = async (): Promise<void> => {
+    await atomicWriteFile(statePath(config, date), `${JSON.stringify(state, null, 2)}\n`);
+    await atomicWriteFile(
+      join(runDirectory, 'report.md'),
+      renderReport(state, new Date(now()), secrets),
+    );
+  };
+  const pause: Sleep = async (delayMs) => {
+    if (stopRequested || delayMs <= 0) return;
+    await new Promise<void>((resolvePause, rejectPause) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        waiters.delete(finish);
+        resolvePause();
+      };
+      waiters.add(finish);
+      if (dependencies.sleep === undefined) timer = setTimeout(finish, delayMs);
+      else {
+        Promise.resolve(dependencies.sleep(delayMs)).then(finish, (error: unknown) => {
+          if (!settled) {
+            settled = true;
+            waiters.delete(finish);
+            rejectPause(error);
+          }
+        });
+      }
+    });
+  };
+  const jobSleep: Sleep = async (delayMs) => {
+    await pause(delayMs);
+    if (stopRequested) throw new ShutdownRequested();
+  };
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (stopRequested) return;
+    stopRequested = true;
+    stopReason = `stopped by ${signal}`;
+    logger.info('shutdown requested; finishing the active checkpoint', { signal });
+    for (const wake of waiters) wake();
+  };
+  const sigint = (): void => { onSignal('SIGINT'); };
+  const sigterm = (): void => { onSignal('SIGTERM'); };
+
+  const recordResult = async (brief: ScoutBrief, result: JobResult): Promise<void> => {
+    if (!state.jobs.some((job) => job.issueKey === brief.key)) {
+      state = {
+        ...state,
+        jobs: [...state.jobs, { issueKey: brief.key, path: brief.path, result }],
+      };
+    }
+    await persist();
+  };
+
+  const jobOptions = (brief: ScoutBrief, waiting: WaitingPolicy): JobOptions => {
+    const required = requiredConfig(config);
+    const configuredFix = dependencies.tools?.fix ?? runTirion;
+    const tools: Partial<JobTools> = {
+      ...dependencies.tools,
+      fix: async (input) => {
+        if (stopRequested) throw new ShutdownRequested();
+        if (state.tirionRuns >= config.limits.maxTirionRuns) {
+          throw new Error('Tirion run limit reached; no new run was started.');
+        }
+        state = { ...state, tirionRuns: state.tirionRuns + 1 };
+        logger.info('Tirion run started', { issue: brief.key, runNumber: state.tirionRuns });
+        await persist();
+        return await configuredFix(input);
+      },
+    };
+    return {
+      runtime: dependencies.agents.runtime,
+      agents: dependencies.agents,
+      store,
+      logger,
+      repo: {
+        sourceRepo: required.sourceRepo,
+        worktreeRoot: config.target.worktreeRoot,
+        issueKey: issueKey(brief.key),
+        configuredFork: required.fork,
+        baseBranch: config.target.baseBranch,
+        environment: dependencies.environment,
+      },
+      tirion: {
+        resultFile: join(config.run.stateDirectory, 'tirion-result.json'),
+        processRecordFile: join(config.run.stateDirectory, 'tirion-process.json'),
+        timeoutSeconds: config.run.tirionTimeoutSeconds,
+        providerProfile: config.run.providerProfile,
+        model: config.models.tirion,
+        environment: dependencies.environment,
+      },
+      sonar: dependencies.sonar,
+      projectKey: required.projectKey,
+      tools,
+      waiting,
+      sleep: jobSleep,
+      shouldStop: () => stopRequested,
+    };
+  };
+
+  try {
+    lock = acquireCrewLock(join(config.run.stateDirectory, 'crew.lock'));
+    process.once('SIGINT', sigint);
+    process.once('SIGTERM', sigterm);
+    const latest = await store.loadLatestCheckpoint<AgentWorkflowCheckpoint>();
+    const { finishedAt: _finishedAt, stopReason: _oldStopReason, ...openState } = state;
+    state = { ...openState, cleanExit: false };
+    if (previousState !== undefined && !previousState.cleanExit) {
+      state = {
+        ...state,
+        crashes: [...state.crashes, {
+          detectedAt: new Date(now()).toISOString(),
+          ...(latest === undefined ? {} : { runId: latest.runId }),
+        }],
+      };
+      logger.warn('previous crew did not exit cleanly; recovering', { checkpoint: latest?.runId });
+    }
+    stopReason = 'deadline reached';
+    await persist();
+    const required = requiredConfig(config);
+
+    const waiting = new WaitingPolicy();
+    let accountedJobWaitMs = 0;
+    const accountJobWaits = async (): Promise<void> => {
+      const delta = waiting.totalWaitMs - accountedJobWaitMs;
+      if (delta > 0) {
+        state = { ...state, waitingMs: state.waitingMs + delta };
+        accountedJobWaitMs = waiting.totalWaitMs;
+        await persist();
+      }
+    };
+
+    if (latest !== undefined) {
+      const restored = briefFromCheckpoint(latest, required.projectKey);
+      const finished = await store.loadFinishedJob<JobResult>(restored.brief.key);
+      if (finished !== undefined) {
+        if (previousState !== undefined) await recordResult(restored.brief, finished.result);
+      } else {
+        logger.info('resuming unfinished job before taking new work', { runId: latest.runId });
+        recordHandoff(logger, 'Store', 'Fixer', `resume ${latest.runId}`);
+        let result = await runJobTry(
+          restored.brief,
+          restored.tryNumber,
+          restored.rejectionReasons,
+          jobOptions(restored.brief, waiting),
+        );
+        if (result.status === 'retry' && restored.tryNumber === 1) {
+          result = await runJobTry(restored.brief, 2, result.reasons, jobOptions(restored.brief, waiting));
+        }
+        await store.finishJob(restored.brief.key, result);
+        recordHandoff(logger, 'Verifier', 'Reporter', `${result.status}: ${result.reasons.join('; ')}`);
+        await accountJobWaits();
+        await recordResult(restored.brief, result);
+      }
+    }
+
+    const deadline = new Date(state.startedAt).getTime() + config.run.durationMs;
+    let nextRefreshAt = now();
+    let queue: ScoutBrief[] = [];
+    const attemptedFiles = (): Set<string> => new Set(state.jobs.map((job) => job.path));
+
+    while (!stopRequested && now() < deadline && state.tirionRuns < config.limits.maxTirionRuns) {
+      if (now() >= nextRefreshAt) {
+        const scout = dependencies.scout ?? dependencies.agents.scout.bind(dependencies.agents);
+        const found = await scout(dependencies.sonar, required.projectKey);
+        const known = new Set(queue.map((issue) => issue.key));
+        const files = attemptedFiles();
+        for (const issue of queue) files.add(issue.path);
+        for (const issue of found) {
+          if (known.has(issue.key) || files.has(issue.path)) continue;
+          if (await store.isJobFinished(issue.key)) continue;
+          queue.push(issue);
+          known.add(issue.key);
+          files.add(issue.path);
+        }
+        nextRefreshAt = now() + config.run.issueRefreshMs;
+        logger.info('issue queue refreshed', { queued: queue.length, received: found.length });
+      }
+
+      if (queue.length === 0) {
+        const wakeAt = Math.min(nextRefreshAt, deadline);
+        const delayMs = wakeAt - now();
+        if (delayMs <= 0) continue;
+        logger.info('quiet', { waitingMs: delayMs, reason: 'no queued issues' });
+        const waitStarted = now();
+        await pause(delayMs);
+        state = { ...state, waitingMs: state.waitingMs + Math.max(0, now() - waitStarted) };
+        await persist();
+        continue;
+      }
+
+      const brief = queue.shift()!;
+      logger.info('job started', { issue: brief.key, file: brief.path });
+      const result = await runJob(brief, jobOptions(brief, waiting));
+      await accountJobWaits();
+      await recordResult(brief, result);
+      logger.info('job finished', { issue: brief.key, status: result.status, reasons: result.reasons });
+      if (state.tirionRuns >= config.limits.maxTirionRuns) stopReason = 'Tirion run limit reached';
+    }
+    if (stopRequested) stopReason = stopReason.startsWith('stopped by') ? stopReason : 'shutdown requested';
+    else if (state.tirionRuns >= config.limits.maxTirionRuns) stopReason = 'Tirion run limit reached';
+  } catch (error) {
+    if (error instanceof ShutdownRequested || error instanceof JobStoppedError) {
+      if (!stopReason.startsWith('stopped by')) stopReason = 'shutdown requested';
+    } else if (error instanceof CrewLockError && lock === undefined) {
+      logger.error('crew could not start', { error: error.message });
+      return { state, exitCode: 1 };
+    } else {
+      exitCode = 1;
+      stopReason = 'run ended with an error';
+      const message = redactText(errorText(error), secrets);
+      state = {
+        ...state,
+        crashes: [...state.crashes, { detectedAt: new Date(now()).toISOString(), error: message }],
+      };
+      logger.error('crew run failed', { error: message });
+    }
+  } finally {
+    process.removeListener('SIGINT', sigint);
+    process.removeListener('SIGTERM', sigterm);
+    if (lock !== undefined) {
+      state = {
+        ...state,
+        cleanExit: true,
+        finishedAt: new Date(now()).toISOString(),
+        stopReason,
+      };
+      try {
+        await persist();
+      } catch (error) {
+        exitCode = 1;
+        console.error(redactText(`Could not finish the run report: ${errorText(error)}`, secrets));
+      } finally {
+        lock.release();
+      }
+    }
+  }
+  return { state, exitCode };
+}
+
+export async function main(environment: Environment = process.env): Promise<number> {
+  try {
+    const dependencies = await createCrewDependencies(environment);
+    return (await runCrew(dependencies)).exitCode;
+  } catch (error) {
+    console.error(redactText(errorText(error)));
+    return 1;
+  }
+}
+
+const entrypoint = process.argv[1];
+if (entrypoint !== undefined && import.meta.url === pathToFileURL(resolve(entrypoint)).href) {
+  process.exitCode = await main();
+}

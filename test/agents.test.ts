@@ -123,6 +123,8 @@ describe('Omega crew agents', () => {
     expect(NVIDIA_BASE_URL).toBe('https://integrate.api.nvidia.com/v1');
     expect(() => createProviderRegistry({ AWS_BEARER_TOKEN_BEDROCK: 'test-secret', AWS_REGION: 'test-region' })).not.toThrow();
     expect(createAgentSpecs().reviewer.model).toBe('bedrock:moonshotai.kimi-k2.5');
+    expect(createAgentSpecs('custom-crew', 'custom-final').final.model).toBe('bedrock:custom-final');
+    expect(createProviderRegistry({ CREW_MODEL: 'custom-crew', FINAL_MODEL: 'custom-final' }).has('bedrock:custom-crew')).toBe(true);
   });
 
   it('validates verdict shape instead of accepting arbitrary model text', () => {

@@ -148,9 +148,11 @@ export class FailoverModel implements ModelProvider {
 }
 
 export function createProviderRegistry(environment: Environment, logger?: RunLogger): ProviderRegistry {
+  const crewModel = environment['CREW_MODEL']?.trim() || CREW_MODEL;
+  const finalModel = environment['FINAL_MODEL']?.trim() || FINAL_MODEL;
   const crewBedrock = createBedrockProvider({
-    model: CREW_MODEL,
-    id: `bedrock:${CREW_MODEL}`,
+    model: crewModel,
+    id: `bedrock:${crewModel}`,
     env: environment,
   });
   const crewBackup = chatCompletionsModel({
@@ -160,18 +162,18 @@ export function createProviderRegistry(environment: Environment, logger?: RunLog
     ...(environment['NVIDIA_API_KEY'] === undefined ? {} : { apiKey: environment['NVIDIA_API_KEY'] }),
   });
   const finalBedrock = createBedrockProvider({
-    model: FINAL_MODEL,
-    id: `bedrock:${FINAL_MODEL}`,
+    model: finalModel,
+    id: `bedrock:${finalModel}`,
     env: environment,
   });
   return new ProviderRegistry()
-    .register(new FailoverModel(`bedrock:${CREW_MODEL}`, [crewBedrock, crewBackup], logger))
-    .register(new FailoverModel(`bedrock:${FINAL_MODEL}`, [finalBedrock], logger));
+    .register(new FailoverModel(`bedrock:${crewModel}`, [crewBedrock, crewBackup], logger))
+    .register(new FailoverModel(`bedrock:${finalModel}`, [finalBedrock], logger));
 }
 
-export function createAgentSpecs(): Record<'scout' | 'reviewer' | 'final' | 'reporter', AgentSpec> {
+export function createAgentSpecs(crewModel = CREW_MODEL, finalModel = FINAL_MODEL): Record<'scout' | 'reviewer' | 'final' | 'reporter', AgentSpec> {
   const base = {
-    model: `bedrock:${CREW_MODEL}`,
+    model: `bedrock:${crewModel}`,
     tools: [] as string[],
   };
   return {
@@ -191,7 +193,7 @@ export function createAgentSpecs(): Record<'scout' | 'reviewer' | 'final' | 'rep
       ...base,
       id: 'final',
       name: 'Final check',
-      model: `bedrock:${FINAL_MODEL}`,
+      model: `bedrock:${finalModel}`,
       instructions: 'Perform the final independent check. Return only JSON {"verdict":"reject"|"no-objection","reasons":string[]}. You may reject but may not pass code.',
     },
     reporter: {
@@ -218,10 +220,10 @@ export class CrewAgents {
   readonly specs: ReturnType<typeof createAgentSpecs>;
   readonly #runner: AgentWorkflowRunner;
 
-  constructor(runtime: OmegaRuntime, providers: ProviderRegistry) {
+  constructor(runtime: OmegaRuntime, providers: ProviderRegistry, models?: { crew: string; finalReview: string }) {
     this.runtime = runtime;
     this.providers = providers;
-    this.specs = createAgentSpecs();
+    this.specs = createAgentSpecs(models?.crew, models?.finalReview);
     this.#runner = new AgentWorkflowRunner({ runtime, agents: Object.values(this.specs) });
   }
 

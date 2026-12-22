@@ -13,6 +13,14 @@ describe('loadConfig', () => {
     expect(config.aws.region).toBe('ap-southeast-2');
     expect(config.sonar.hostUrl).toBe('https://sonarqube.us');
     expect(config.runsDirectory).toBe('runs');
+    expect(config.target).toEqual({ sourceRepo: undefined, worktreeRoot: '.state/worktrees', baseBranch: 'master' });
+    expect(config.run).toEqual({
+      durationMs: 23_400_000,
+      issueRefreshMs: 1_200_000,
+      stateDirectory: '.state',
+      tirionTimeoutSeconds: 1800,
+      providerProfile: 'bedrock',
+    });
     expect(config.limits).toEqual({
       maxTirionRuns: 50,
       gateTimeoutMs: 900_000,
@@ -37,6 +45,14 @@ describe('loadConfig', () => {
       TARGET_FORK: 'owner/target',
       OMEGA_API_KEY: 'omega-test-secret',
       RUNS_DIRECTORY: 'custom-runs',
+      TARGET_REPO: 'target-repo',
+      TARGET_BASE_BRANCH: 'main',
+      WORKTREE_ROOT: 'worktrees',
+      RUN_DURATION_MS: '23400000',
+      ISSUE_REFRESH_MS: '1200000',
+      STATE_DIRECTORY: 'state',
+      TIRION_TIMEOUT_SECONDS: '1800',
+      TIRION_PROVIDER_PROFILE: 'profile',
       MAX_TIRION_RUNS: '12',
       GATE_TIMEOUT_MS: '1200',
       GATE_POLL_INTERVAL_MS: '50',
@@ -47,6 +63,14 @@ describe('loadConfig', () => {
     expect(config.sonar.hostUrl).toBe('https://sonar.example.test/sonar');
     expect(config.github.targetFork).toBe('owner/target');
     expect(config.runsDirectory).toBe('custom-runs');
+    expect(config.target).toEqual({ sourceRepo: 'target-repo', worktreeRoot: 'worktrees', baseBranch: 'main' });
+    expect(config.run).toEqual({
+      durationMs: 23_400_000,
+      issueRefreshMs: 1_200_000,
+      stateDirectory: 'state',
+      tirionTimeoutSeconds: 1800,
+      providerProfile: 'profile',
+    });
     expect(config.limits).toEqual({ maxTirionRuns: 12, gateTimeoutMs: 1200, gatePollIntervalMs: 50 });
     expect(configuredSecrets(config)).toEqual([
       'bedrock-test-secret',

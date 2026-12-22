@@ -27,6 +27,18 @@ export interface CrewConfig {
     readonly apiKey: string | undefined;
   };
   readonly runsDirectory: string;
+  readonly target: {
+    readonly sourceRepo: string | undefined;
+    readonly worktreeRoot: string;
+    readonly baseBranch: string;
+  };
+  readonly run: {
+    readonly durationMs: number;
+    readonly issueRefreshMs: number;
+    readonly stateDirectory: string;
+    readonly tirionTimeoutSeconds: number;
+    readonly providerProfile: string;
+  };
   readonly limits: {
     readonly maxTirionRuns: number;
     readonly gateTimeoutMs: number;
@@ -116,6 +128,18 @@ export function loadConfig(source: Environment = process.env): CrewConfig {
       apiKey: secret(source, 'OMEGA_API_KEY'),
     },
     runsDirectory: text(source, 'RUNS_DIRECTORY') ?? 'runs',
+    target: {
+      sourceRepo: text(source, 'TARGET_REPO'),
+      worktreeRoot: text(source, 'WORKTREE_ROOT') ?? '.state/worktrees',
+      baseBranch: text(source, 'TARGET_BASE_BRANCH') ?? 'master',
+    },
+    run: {
+      durationMs: positiveInteger(source, 'RUN_DURATION_MS', 6.5 * 60 * 60_000),
+      issueRefreshMs: positiveInteger(source, 'ISSUE_REFRESH_MS', 20 * 60_000),
+      stateDirectory: text(source, 'STATE_DIRECTORY') ?? '.state',
+      tirionTimeoutSeconds: positiveInteger(source, 'TIRION_TIMEOUT_SECONDS', 30 * 60),
+      providerProfile: text(source, 'TIRION_PROVIDER_PROFILE') ?? 'bedrock',
+    },
     limits: {
       maxTirionRuns: positiveInteger(source, 'MAX_TIRION_RUNS', 50),
       gateTimeoutMs: positiveInteger(source, 'GATE_TIMEOUT_MS', 15 * 60_000),

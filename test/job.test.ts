@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OmegaRuntime, ProviderRegistry } from '@future-agi/omega-core';
 import { scriptedModel } from '@future-agi/omega-core/testing';
 import { CrewAgents, CREW_MODEL, FINAL_MODEL, type ScoutBrief } from '../src/agents.js';
-import { runJob, runJobTry, type JobOptions, type JobTools } from '../src/job.js';
+import { FIX_STEP_INSTRUCTIONS, JobStoppedError, runJob, runJobTry, type JobOptions, type JobTools } from '../src/job.js';
 import { RunLogger } from '../src/log.js';
 import type { SonarClient } from '../src/sonar.js';
 import { Store } from '../src/store.js';
@@ -129,6 +129,26 @@ describe('Omega job workflow', () => {
     expect((await options.store.loadCheckpoint('issue-1:try-1'))?.checkpoint).toMatchObject({ phase: 'finished' });
   });
 
+  it('stops before the next tool after a checkpoint and resumes without repeating it', async () => {
+    let stopped = false;
+    const { options, tools } = fixture({
+      prepare: vi.fn().mockImplementation(() => {
+        stopped = true;
+        return Promise.resolve({ worktree: join(directory, 'work tree'), branch: 'night/javascript-S3923', baseBranch: 'master' });
+      }),
+    });
+    const stoppingOptions = { ...options, shouldStop: () => stopped };
+
+    await expect(runJobTry(brief, 1, [], stoppingOptions)).rejects.toBeInstanceOf(JobStoppedError);
+    expect(tools.prepare).toHaveBeenCalledTimes(1);
+    expect(tools.fix).not.toHaveBeenCalled();
+
+    stopped = false;
+    expect((await runJobTry(brief, 1, [], stoppingOptions)).status).toBe('ready');
+    expect(tools.prepare).toHaveBeenCalledTimes(1);
+    expect(tools.fix).toHaveBeenCalledTimes(1);
+  });
+
   it('hands test rejection reasons to one new workflow try', async () => {
     const prompts: string[] = [];
     const { options, tools } = fixture({
@@ -147,6 +167,8 @@ describe('Omega job workflow', () => {
     expect(tools.prepare).toHaveBeenCalledTimes(2);
     expect(tools.test).toHaveBeenCalledTimes(2);
     expect(prompts[1]).toContain('test failed');
+    const retryIssue = JSON.parse(prompts[1]!.slice(prompts[1]!.indexOf('\n') + 1));
+    expect(retryIssue.previousRejectionReasons).toEqual([expect.stringContaining('test failed')]);
     expect(tools.ready).toHaveBeenCalledTimes(1);
     expect(await options.store.loadCheckpoint('issue-1:try-2')).toBeDefined();
     expect(await readFile(join(directory, 'night.log'), 'utf8')).toContain('test failed');
@@ -168,7 +190,7 @@ describe('Omega job workflow', () => {
     expect(await options.store.loadCheckpoint('issue-1:try-2')).toBeUndefined();
   });
 
-  it('uses only structured issue data and a code snippet in the Tirion prompt', async () => {
+  it('puts fixed safety instructions before structured issue data in the Tirion prompt', async () => {
     let prompt = '';
     const { options } = fixture({
       fix: vi.fn().mockImplementation((input: { prompt: string }) => {
@@ -178,13 +200,16 @@ describe('Omega job workflow', () => {
     });
     await runJob(brief, options);
 
+    expect(prompt.startsWith(`${FIX_STEP_INSTRUCTIONS}\n`)).toBe(true);
     expect(prompt).not.toContain(brief.brief);
-    expect(JSON.parse(prompt)).toMatchObject({
+    const issue = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1));
+    expect(issue).toMatchObject({
       file: 'src/a.ts',
       line: 3,
       ruleKey: 'javascript:S3923',
       ruleMessage: 'Duplicate branches',
       codeSnippet: 'line one\nline two\noriginal issue\nline four\nline five',
+      previousRejectionReasons: [],
     });
   });
 
