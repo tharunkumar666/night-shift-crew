@@ -69,8 +69,12 @@ function excludedScoutPath(path: string): boolean {
   return /(?:^|[._-])(?:test|spec)(?:[._-]|$)/.test(filename);
 }
 
+/** Each fix is its own PR from the base branch, so fixes in one file must be far enough apart to merge. */
+const MAX_ISSUES_PER_FILE = 4;
+const MIN_LINES_APART = 15;
+
 export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
-  const files = new Set<string>();
+  const files = new Map<string, number[]>();
   const selected: ScoutIssue[] = [];
   for (const issue of issues) {
     const sonarKey = issue.rule.split(':').at(-1)?.toUpperCase() ?? '';
@@ -78,20 +82,22 @@ export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
     const separator = component.indexOf(':');
     const path = separator === -1 ? component : component.slice(separator + 1);
     if (
-      files.has(path) ||
       excludedScoutPath(path) ||
       SKIPPED_RULES.has(sonarKey) ||
       !supportsSonarRule(issue.rule)
     ) {
       continue;
     }
-    files.add(path);
+    const line = sonarNumber(issue);
+    const lines = files.get(path) ?? [];
+    if (lines.length >= MAX_ISSUES_PER_FILE || lines.some((other) => Math.abs(other - line) < MIN_LINES_APART)) continue;
+    files.set(path, [...lines, line]);
     selected.push({
       key: issue.key,
       rule: issue.rule,
       component,
       path,
-      line: sonarNumber(issue),
+      line,
       message: typeof issue['message'] === 'string' ? issue['message'] : '',
     });
   }
@@ -102,7 +108,9 @@ export function parseReviewVerdict(value: unknown): ReviewVerdict {
   const text = typeof value === 'string'
     ? value
     : JSON.stringify(value);
-  const parsed: unknown = JSON.parse(text);
+  // Models often wrap JSON in a Markdown code fence. Anything else around it is still refused.
+  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(text);
+  const parsed: unknown = JSON.parse(fenced?.[1] ?? text);
   if (typeof parsed !== 'object' || parsed === null) throw new Error('Agent verdict is not an object.');
   const verdict = (parsed as { verdict?: unknown }).verdict;
   const reasons = (parsed as { reasons?: unknown }).reasons;
@@ -242,11 +250,17 @@ export class CrewAgents {
     return outputText(run.output);
   }
 
-  async scout(sonar: SonarClient, projectKey: string): Promise<ScoutBrief[]> {
+  async scout(
+    sonar: SonarClient,
+    projectKey: string,
+    isKnown: (issueKey: string) => boolean | Promise<boolean> = () => false,
+  ): Promise<ScoutBrief[]> {
     const selected = selectScoutIssues(await sonar.searchIssues({ projectKey }));
     const briefs: ScoutBrief[] = [];
     for (const issue of selected) {
-      const brief = await this.#run(this.specs.scout, JSON.stringify(issue));
+      if (await isKnown(issue.key)) continue;
+      // The brief is only a note for the log, so a model failure must not cost us the issue.
+      const brief = await this.#run(this.specs.scout, JSON.stringify(issue)).catch(() => issue.message);
       briefs.push({ ...issue, brief });
     }
     return briefs;

@@ -131,10 +131,11 @@ async function gitText(options: RepoOptions, cwd: string, args: readonly string[
   return result.stdout;
 }
 
-async function diffEvidence(options: RepoOptions, worktree: string): Promise<DiffEvidence> {
+export async function diffEvidence(options: RepoOptions, worktree: string): Promise<DiffEvidence> {
   const base = options.baseBranch ?? 'master';
-  const statuses = await gitText(options, worktree, ['diff', '--name-status', '-z', `${base}..HEAD`]);
-  const numstats = await gitText(options, worktree, ['diff', '--numstat', '-z', `${base}..HEAD`]);
+  // --no-renames keeps one path per record; a rename is then a delete plus an add, and both are refused.
+  const statuses = await gitText(options, worktree, ['diff', '--no-renames', '--name-status', '-z', `${base}..HEAD`]);
+  const numstats = await gitText(options, worktree, ['diff', '--no-renames', '--numstat', '-z', `${base}..HEAD`]);
   const counts = new Map<string, { added: number; deleted: number }>();
   for (const entry of numstats.split('\0').filter(Boolean)) {
     const [added, deleted, path] = entry.split('\t');
@@ -146,11 +147,12 @@ async function diffEvidence(options: RepoOptions, worktree: string): Promise<Dif
     }
   }
   const files: DiffFile[] = [];
-  for (const entry of statuses.split('\0').filter(Boolean)) {
-    const tab = entry.indexOf('\t');
-    if (tab === -1) continue;
-    const status = entry.slice(0, tab);
-    const path = entry.slice(tab + 1);
+  // With -z, git separates the status from the path with NUL, not a tab: "M\0path\0".
+  const fields = statuses.split('\0').filter(Boolean);
+  if (fields.length % 2 !== 0) throw new Error('git returned an unreadable list of changed files.');
+  for (let index = 0; index < fields.length; index += 2) {
+    const status = fields[index]!;
+    const path = fields[index + 1]!;
     const count = counts.get(path) ?? { added: 0, deleted: 0 };
     files.push({
       path,
@@ -227,6 +229,7 @@ function codeSnippet(contents: string, line: number): string {
 
 function diffSafetyReasons(diff: DiffEvidence): string[] {
   const reasons: string[] = [];
+  if (diff.files.length === 0) reasons.push('Tirion changed no files');
   if (diff.files.length > 1) reasons.push('at most 1 file may change');
   if (diff.changedLines > 40) reasons.push('at most 40 changed lines are allowed');
   for (const file of diff.files) {
@@ -257,7 +260,7 @@ function errorText(error: unknown): string {
 function transientReason(error: unknown): WaitReason | undefined {
   const text = errorText(error);
   if (/429|usage[- ]limit|rate[- ]limit|quota|insufficient credit/i.test(text)) return 'usage-limit';
-  if (/5\d\d|network|outage|timeout|timed out|ECONN|connection/i.test(text)) return 'outage';
+  if (/\b5\d\d\b|network|outage|timeout|timed out|ECONN|connection/i.test(text)) return 'outage';
   return undefined;
 }
 
@@ -485,6 +488,15 @@ function jobWorkflow(
         ...options.tirion,
         worktree: state.worktree,
         prompt,
+      });
+      options.logger.info('Tirion run finished', {
+        issue: brief.key,
+        status: result.status,
+        exitCode: result.exitCode,
+        model: result.model,
+        ...(result.tokenCounts === undefined ? {} : { usage: result.tokenCounts }),
+        ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }),
+        ...(result.status === 'success' ? {} : { output: result.output.slice(-1_000) }),
       });
       if (result.status === 'usage-limit' || result.status === 'connection-lost' || result.exitCode === 75) {
         throw new Error(`Tirion ${result.status}`);

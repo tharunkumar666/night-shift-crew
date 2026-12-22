@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 export type Environment = Readonly<Record<string, string | undefined>>;
 
 export interface CrewConfig {
@@ -53,6 +55,11 @@ const DEFAULT_TIRION_MODEL = 'qwen.qwen3-coder-next';
 function text(source: Environment, name: string): string | undefined {
   const value = source[name]?.trim();
   return value === '' ? undefined : value;
+}
+
+/** Child programs run in other folders, so every path must be absolute before it is handed to them. */
+function path(source: Environment, name: string, fallback: string): string {
+  return resolve(text(source, name) ?? fallback);
 }
 
 function secret(source: Environment, name: string): string | undefined {
@@ -127,16 +134,16 @@ export function loadConfig(source: Environment = process.env): CrewConfig {
     omega: {
       apiKey: secret(source, 'OMEGA_API_KEY'),
     },
-    runsDirectory: text(source, 'RUNS_DIRECTORY') ?? 'runs',
+    runsDirectory: path(source, 'RUNS_DIRECTORY', 'runs'),
     target: {
-      sourceRepo: text(source, 'TARGET_REPO'),
-      worktreeRoot: text(source, 'WORKTREE_ROOT') ?? '.state/worktrees',
+      sourceRepo: text(source, 'TARGET_REPO') === undefined ? undefined : path(source, 'TARGET_REPO', '.'),
+      worktreeRoot: path(source, 'WORKTREE_ROOT', '.state/worktrees'),
       baseBranch: text(source, 'TARGET_BASE_BRANCH') ?? 'master',
     },
     run: {
       durationMs: positiveInteger(source, 'RUN_DURATION_MS', 6.5 * 60 * 60_000),
       issueRefreshMs: positiveInteger(source, 'ISSUE_REFRESH_MS', 20 * 60_000),
-      stateDirectory: text(source, 'STATE_DIRECTORY') ?? '.state',
+      stateDirectory: path(source, 'STATE_DIRECTORY', '.state'),
       tirionTimeoutSeconds: positiveInteger(source, 'TIRION_TIMEOUT_SECONDS', 30 * 60),
       providerProfile: text(source, 'TIRION_PROVIDER_PROFILE') ?? 'bedrock',
     },

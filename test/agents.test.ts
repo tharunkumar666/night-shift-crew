@@ -30,10 +30,14 @@ function issue(key: string, rule: string, component: string, line = 3): SonarIss
 }
 
 describe('Scout issue selection', () => {
-  it('keeps supported rules, one per file, and skips complexity, TODO, and regex rules', () => {
+  it('keeps supported rules, spreads fixes out within a file, and skips complexity, TODO, and regex rules', () => {
     const selected = selectScoutIssues([
       issue('one', 'javascript:S3923', 'project:src/a.ts'),
-      issue('two', 'javascript:S3923', 'project:src/a.ts', 20),
+      issue('too-close', 'javascript:S3923', 'project:src/a.ts', 17),
+      issue('two', 'javascript:S3923', 'project:src/a.ts', 18),
+      issue('three', 'javascript:S3923', 'project:src/a.ts', 40),
+      issue('four', 'javascript:S3923', 'project:src/a.ts', 60),
+      issue('over-the-limit', 'javascript:S3923', 'project:src/a.ts', 90),
       issue('complexity', 'javascript:S3776', 'project:src/b.ts'),
       issue('todo', 'javascript:S1135', 'project:src/c.ts'),
       issue('regex', 'javascript:S5843', 'project:src/d.ts'),
@@ -49,12 +53,36 @@ describe('Scout issue selection', () => {
       issue('valid', 'typescript:S3923', 'project:src/f.ts', 8),
     ]);
 
-    expect(selected.map((item) => item.key)).toEqual(['one', 'valid']);
-    expect(selected[1]).toMatchObject({ path: 'src/f.ts', line: 8, message: 'message for valid' });
+    expect(selected.map((item) => item.key)).toEqual(['one', 'two', 'three', 'four', 'valid']);
+    expect(selected[4]).toMatchObject({ path: 'src/f.ts', line: 8, message: 'message for valid' });
+  });
+});
+
+describe('review verdicts', () => {
+  it('accepts JSON in a Markdown fence but refuses other text around it', () => {
+    const expected = { verdict: 'reject', reasons: ['wrong branch'] };
+    expect(parseReviewVerdict('```json\n{"verdict":"reject","reasons":["wrong branch"]}\n```')).toEqual(expected);
+    expect(() => parseReviewVerdict('Fine! {"verdict":"no-objection","reasons":[]}')).toThrow();
   });
 });
 
 describe('Omega crew agents', () => {
+  it('briefs only new issues and keeps an issue whose brief fails', async () => {
+    const model = scriptedModel({ id: 'bedrock:moonshotai.kimi-k2.5', turns: [new Error('model refused')] });
+    const providers = new ProviderRegistry().register(model);
+    const agents = new CrewAgents(new OmegaRuntime({ providers }), providers);
+    const sonar = {
+      searchIssues: async () => [
+        issue('done', 'javascript:S3923', 'project:src/a.ts'),
+        issue('new', 'javascript:S3923', 'project:src/b.ts'),
+      ],
+    } as unknown as SonarClient;
+    expect(await agents.scout(sonar, 'project', (key) => key === 'done')).toEqual([
+      expect.objectContaining({ key: 'new', brief: 'message for new' }),
+    ]);
+    expect(model.calls).toBe(1);
+  });
+
   it('writes Scout briefs and returns Reviewer, final, and Reporter outputs with scripted models', async () => {
     const model = scriptedModel({
       id: 'bedrock:moonshotai.kimi-k2.5',

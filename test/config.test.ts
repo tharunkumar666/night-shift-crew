@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { configuredSecrets, loadConfig } from '../src/config.js';
 
@@ -12,12 +13,12 @@ describe('loadConfig', () => {
     });
     expect(config.aws.region).toBe('ap-southeast-2');
     expect(config.sonar.hostUrl).toBe('https://sonarqube.us');
-    expect(config.runsDirectory).toBe('runs');
-    expect(config.target).toEqual({ sourceRepo: undefined, worktreeRoot: '.state/worktrees', baseBranch: 'master' });
+    expect(config.runsDirectory).toBe(resolve('runs'));
+    expect(config.target).toEqual({ sourceRepo: undefined, worktreeRoot: resolve('.state/worktrees'), baseBranch: 'master' });
     expect(config.run).toEqual({
       durationMs: 23_400_000,
       issueRefreshMs: 1_200_000,
-      stateDirectory: '.state',
+      stateDirectory: resolve('.state'),
       tirionTimeoutSeconds: 1800,
       providerProfile: 'bedrock',
     });
@@ -62,12 +63,14 @@ describe('loadConfig', () => {
     expect(config.aws).toEqual({ bearerToken: 'bedrock-test-secret', region: 'test-region-1' });
     expect(config.sonar.hostUrl).toBe('https://sonar.example.test/sonar');
     expect(config.github.targetFork).toBe('owner/target');
-    expect(config.runsDirectory).toBe('custom-runs');
-    expect(config.target).toEqual({ sourceRepo: 'target-repo', worktreeRoot: 'worktrees', baseBranch: 'main' });
+    expect(config.runsDirectory).toBe(resolve('custom-runs'));
+    expect(config.target).toEqual({
+      sourceRepo: resolve('target-repo'), worktreeRoot: resolve('worktrees'), baseBranch: 'main',
+    });
     expect(config.run).toEqual({
       durationMs: 23_400_000,
       issueRefreshMs: 1_200_000,
-      stateDirectory: 'state',
+      stateDirectory: resolve('state'),
       tirionTimeoutSeconds: 1800,
       providerProfile: 'profile',
     });

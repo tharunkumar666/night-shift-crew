@@ -43,7 +43,11 @@ export interface CrewDependencies {
   readonly agents: CrewAgents;
   readonly sonar: SonarClient;
   readonly tools?: Partial<JobTools>;
-  readonly scout?: (sonar: SonarClient, projectKey: string) => Promise<ScoutBrief[]>;
+  readonly scout?: (
+    sonar: SonarClient,
+    projectKey: string,
+    isKnown: (issueKey: string) => Promise<boolean>,
+  ) => Promise<ScoutBrief[]>;
   readonly now?: () => number;
   readonly sleep?: Sleep;
 }
@@ -397,22 +401,18 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
     let nextRefreshAt = now();
     let refreshFailuresStartedAt: number | undefined;
     let queue: ScoutBrief[] = [];
-    const attemptedFiles = (): Set<string> => new Set(state.jobs.map((job) => job.path));
 
     while (!stopRequested && now() < deadline && state.tirionRuns < config.limits.maxTirionRuns) {
       if (now() >= nextRefreshAt) {
         const scout = dependencies.scout ?? dependencies.agents.scout.bind(dependencies.agents);
         try {
-          const found = await scout(dependencies.sonar, required.projectKey);
           const known = new Set(queue.map((issue) => issue.key));
-          const files = attemptedFiles();
-          for (const issue of queue) files.add(issue.path);
+          const isKnown = async (key: string): Promise<boolean> => known.has(key) || await store.isJobFinished(key);
+          const found = await scout(dependencies.sonar, required.projectKey, isKnown);
           for (const issue of found) {
-            if (known.has(issue.key) || files.has(issue.path)) continue;
-            if (await store.isJobFinished(issue.key)) continue;
+            if (await isKnown(issue.key)) continue;
             queue.push(issue);
             known.add(issue.key);
-            files.add(issue.path);
           }
           refreshFailuresStartedAt = undefined;
           logger.info('issue queue refreshed', { queued: queue.length, received: found.length });
