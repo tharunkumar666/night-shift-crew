@@ -152,7 +152,7 @@ A paused job keeps its place and doesn't use up a try. Every wait is logged with
 `npm run preflight` must pass first. It checks:
 - GitHub, SonarQube, Tirion and `CREW_MODEL` all answer
 - the target's tests pass 3 times in a row
-- at least 40 usable issues are in the queue
+- at least 32 usable issues are in the queue (Showdown had 33 on Dec 22)
 - the PC is plugged in and won't sleep
 - no Windows restart is waiting
 

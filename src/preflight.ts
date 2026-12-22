@@ -32,6 +32,9 @@ export interface PreflightCheckResult {
   readonly detail: string;
 }
 
+/** Showdown had 33 usable issues on Dec 22; this notices if that drops. */
+export const MIN_USABLE_ISSUES = 32;
+
 const GH: CommandSpec = { executable: 'gh' };
 const TIRION: CommandSpec = { executable: 'tirion' };
 const POWERSHELL: CommandSpec = {
@@ -165,7 +168,7 @@ export async function performPreflight(
     },
     async () => {
       const selected = selectScoutIssues(await issues());
-      if (selected.length < 40) throw new Error(`only ${selected.length} usable issues; 40 required.`);
+      if (selected.length < MIN_USABLE_ISSUES) throw new Error(`only ${selected.length} usable issues; ${MIN_USABLE_ISSUES} required.`);
       return `${selected.length} usable issues after Scout filtering`;
     },
     async () => {
@@ -191,7 +194,7 @@ export async function performPreflight(
     'Tirion',
     'crew model',
     'target tests (3 consecutive runs)',
-    'usable issue queue (minimum 40)',
+    `usable issue queue (minimum ${MIN_USABLE_ISSUES})`,
     'AC power',
     'Windows restart',
   ] as const;

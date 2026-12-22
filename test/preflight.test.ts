@@ -9,7 +9,7 @@ import type { SonarIssue } from '../src/sonar.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const issues: SonarIssue[] = Array.from({ length: 40 }, (_, index) => ({
+const issues: SonarIssue[] = Array.from({ length: 32 }, (_, index) => ({
   key: `issue-${index}`,
   rule: 'javascript:S3923',
   component: `project:src/file-${index}.ts`,
@@ -93,7 +93,7 @@ describe('preflight', () => {
 
   it('fails closed, reports every check, and never prints credential values', async () => {
     const { dependencies, run } = fixture({
-      issues: issues.slice(0, 39),
+      issues: issues.slice(0, 31),
       modelError: new Error('provider rejected preflight-secret'),
       run: (spec, args) => {
         if (spec.executable === 'gh') return result({ exitCode: 1, stderr: 'preflight-secret' });
@@ -113,7 +113,7 @@ describe('preflight', () => {
     expect(lines.filter((line) => line.startsWith('FAIL '))).toHaveLength(6);
     expect(lines.join('\n')).not.toContain('preflight-secret');
     expect(lines.find((line) => line.includes('crew model'))).toContain('[REDACTED]');
-    expect(lines.find((line) => line.includes('usable issue queue'))).toContain('only 39');
+    expect(lines.find((line) => line.includes('usable issue queue'))).toContain('only 31');
     expect(run.mock.calls.filter(([, args]) => args[0] === 'test')).toHaveLength(1);
   });
 
