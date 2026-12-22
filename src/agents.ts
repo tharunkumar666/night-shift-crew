@@ -104,24 +104,50 @@ export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
   return selected;
 }
 
-export function parseReviewVerdict(value: unknown): ReviewVerdict {
-  const text = typeof value === 'string'
-    ? value
-    : JSON.stringify(value);
-  // Models often wrap JSON in a Markdown code fence. Anything else around it is still refused.
-  const trimmed = text.trim();
-  const fenced = trimmed.startsWith('```') && trimmed.endsWith('```') && trimmed.length > 6;
-  const parsed: unknown = JSON.parse(fenced ? trimmed.slice(3, -3).replace(/^json\b/i, '') : trimmed);
-  if (typeof parsed !== 'object' || parsed === null) throw new Error('Agent verdict is not an object.');
-  const verdict = (parsed as { verdict?: unknown }).verdict;
-  const reasons = (parsed as { reasons?: unknown }).reasons;
-  if (verdict !== 'reject' && verdict !== 'no-objection') {
-    throw new Error('Agent verdict must be reject or no-objection.');
+/** The end of the JSON object that starts at `start`, ignoring braces inside strings. */
+function objectEnd(text: string, start: number): number | undefined {
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (character === '\\') index += 1;
+      else if (character === '"') inString = false;
+    } else if (character === '"') inString = true;
+    else if (character === '{') depth += 1;
+    else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
   }
-  if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string')) {
-    throw new Error('Agent verdict reasons must be strings.');
+  return undefined;
+}
+
+function asVerdict(json: string): ReviewVerdict | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return undefined;
   }
+  const { verdict, reasons } = parsed as { verdict?: unknown; reasons?: unknown };
+  if (verdict !== 'reject' && verdict !== 'no-objection') return undefined;
+  if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string')) return undefined;
   return { verdict, reasons };
+}
+
+/** Models often write a sentence around the JSON. If they give more than one verdict, any reject wins. */
+export function parseReviewVerdict(value: unknown): ReviewVerdict {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  const verdicts: ReviewVerdict[] = [];
+  for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
+    const end = objectEnd(text, start);
+    const verdict = end === undefined ? undefined : asVerdict(text.slice(start, end));
+    if (verdict !== undefined) verdicts.push(verdict);
+  }
+  const verdict = verdicts.find((item) => item.verdict === 'reject') ?? verdicts[0];
+  if (verdict === undefined) throw new Error('Agent answer has no valid reject or no-objection verdict.');
+  return verdict;
 }
 
 /** Tries each configured provider in order. A provider is tried only for a retryable limit/outage. */
@@ -196,14 +222,14 @@ export function createAgentSpecs(crewModel = CREW_MODEL, finalModel = FINAL_MODE
       ...base,
       id: 'reviewer',
       name: 'Reviewer',
-      instructions: 'Review the diff and evidence. Return only JSON {"verdict":"reject"|"no-objection","reasons":string[]}. You may reject but may not pass code.',
+      instructions: 'Review the diff and evidence. Reject only for a specific defect you can point to in the diff or the file: changed behaviour, a weakened check, an unrelated edit, or a fix that only hides the issue. Check definitions in the file before claiming anything about them. Do not reject because of code you cannot see. Return only JSON {"verdict":"reject"|"no-objection","reasons":string[]}. You may reject but may not pass code.',
     },
     final: {
       ...base,
       id: 'final',
       name: 'Final check',
       model: `bedrock:${finalModel}`,
-      instructions: 'Perform the final independent check. Return only JSON {"verdict":"reject"|"no-objection","reasons":string[]}. You may reject but may not pass code.',
+      instructions: 'Perform the final independent check. Reject only for a specific defect you can point to in the diff or the file: changed behaviour, a weakened check, an unrelated edit, or a fix that only hides the issue. Check definitions in the file before claiming anything about them. Do not reject because of code you cannot see. Return only JSON {"verdict":"reject"|"no-objection","reasons":string[]}. You may reject but may not pass code.',
     },
     reporter: {
       ...base,

@@ -49,7 +49,7 @@ function fixture(
     fix: vi.fn().mockResolvedValue({ status: 'success', exitCode: 0, output: '', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined }),
     commit: vi.fn().mockResolvedValue({ commitSha: 'sha-one', createdCommit: true, changedFiles: ['src/a.ts'] }),
     diff: vi.fn().mockResolvedValue({
-      files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: 'diff --git a/src/a.ts b/src/a.ts\n-old line\n+new line' }],
+      files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: 'diff --git a/src/a.ts b/src/a.ts\n-old line\n+new line', after: 'function whole(file) {}' }],
       changedLines: 2,
     }),
     showBase: vi.fn().mockResolvedValue('line one\nline two\noriginal issue\nline four\nline five'),
@@ -108,6 +108,34 @@ describe('Omega job workflow', () => {
     expect(JSON.stringify(finalModel.requests)).toContain('diff --git a/src/a.ts');
     expect(JSON.stringify(finalModel.requests)).toContain('Duplicate branches');
     expect(JSON.stringify(finalModel.requests)).toContain('issue-1:try-1:final');
+    expect(JSON.stringify(reviewModel.requests)).toContain('function whole(file) {}');
+    expect(JSON.stringify(finalModel.requests)).toContain('function whole(file) {}');
+  });
+
+  it('names the Reviewer, not the final check, when the Reviewer refuses a fix', async () => {
+    const reject = '{"verdict":"reject","reasons":["changes behaviour"]}';
+    const { options, tools } = fixture({}, { review: [reject, reject] });
+    expect(await runJob(brief, options)).toMatchObject({ status: 'dropped', rejectedBy: 'review', reasons: ['changes behaviour'] });
+    expect(tools.publish).not.toHaveBeenCalled();
+  });
+
+  it('tells the second try exactly which new findings to remove', async () => {
+    const { options } = fixture({
+      confirm: vi.fn().mockResolvedValue({
+        status: 'not-confirmed', reason: 'new-findings', beforeFindings: [], afterFindings: [],
+        newFindings: [{ ruleId: 'sonarjs/no-dead-store', message: 'Unused value', line: 9, column: 1 }],
+      }),
+    });
+    expect(await runJobTry(brief, 1, [], options)).toMatchObject({
+      status: 'retry', reasons: ['new-findings: line 9: sonarjs/no-dead-store: Unused value'],
+    });
+  });
+
+  it('keeps a long test log short enough for a Windows command line', async () => {
+    const { options } = fixture({ test: vi.fn().mockResolvedValue({ exitCode: 1, output: `${'x'.repeat(100_000)}the real error` }) });
+    const result = await runJobTry(brief, 1, [], options);
+    expect(result.reasons.join('').length).toBeLessThan(5_000);
+    expect(result.reasons.join('')).toContain('the real error');
   });
 
   it('resumes a failed fix without repeating prepare and reuses its idempotency key', async () => {

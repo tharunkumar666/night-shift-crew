@@ -59,11 +59,23 @@ describe('Scout issue selection', () => {
 });
 
 describe('review verdicts', () => {
-  it('accepts JSON in a Markdown fence but refuses other text around it', () => {
-    const expected = { verdict: 'reject', reasons: ['wrong branch'] };
-    expect(parseReviewVerdict('```json\n{"verdict":"reject","reasons":["wrong branch"]}\n```')).toEqual(expected);
-    expect(() => parseReviewVerdict('Fine! {"verdict":"no-objection","reasons":[]}')).toThrow();
+  const reject = '{"verdict":"reject","reasons":["wrong } branch"]}';
+  const pass = '{"verdict":"no-objection","reasons":[]}';
+
+  it.each([
+    ['plain JSON', reject],
+    ['a Markdown fence', `\`\`\`json\n${reject}\n\`\`\``],
+    ['a sentence before it', `Looking at \`if (a) { b(); }\`, this is wrong.\n${reject}`],
+    ['a sentence after it', `${reject}\n\nThe branch changed.`],
+    ['a conflicting pass', `${pass}\n${reject}`],
+  ])('reads a reject from %s', (_name, text) => {
+    expect(parseReviewVerdict(text)).toEqual({ verdict: 'reject', reasons: ['wrong } branch'] });
   });
+
+  it.each(['Looks good to me', '{"verdict":"approved","reasons":[]}', '{"verdict":"no-objection"}', '{"verdict":"no-obj'])(
+    'refuses an answer without a clear verdict: %s',
+    (text) => { expect(() => parseReviewVerdict(text)).toThrow(/no valid/); },
+  );
 });
 
 describe('Omega crew agents', () => {
@@ -156,8 +168,8 @@ describe('Omega crew agents', () => {
   });
 
   it('validates verdict shape instead of accepting arbitrary model text', () => {
-    expect(() => parseReviewVerdict('{"verdict":"pass","reasons":[]}')).toThrow(/reject or no-objection/);
-    expect(() => parseReviewVerdict('{"verdict":"reject","reasons":"bad"}')).toThrow(/reasons must be strings/);
+    expect(() => parseReviewVerdict('{"verdict":"pass","reasons":[]}')).toThrow(/no valid reject or no-objection verdict/);
+    expect(() => parseReviewVerdict('{"verdict":"reject","reasons":"bad"}')).toThrow(/no valid reject or no-objection verdict/);
   });
 });
 

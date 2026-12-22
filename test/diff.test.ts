@@ -33,6 +33,7 @@ it('reads the real changed files, line counts and text', async () => {
     expect.objectContaining({ path: 'a folder/new.js', status: 'A', added: 2, deleted: 0 }),
     expect.objectContaining({ path: 'sample.js', status: 'M', added: 1, deleted: 1 }),
   ]);
+  expect(diff.files[1]!.after).toBe('module.exports = 2;\n');
   expect(diff.files[1]!.unified).toContain('-module.exports = 1;\n+module.exports = 2;');
 });
 

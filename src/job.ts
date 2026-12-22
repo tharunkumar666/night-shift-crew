@@ -41,7 +41,15 @@ export class JobStoppedError extends Error {
   }
 }
 
-export const FIX_STEP_INSTRUCTIONS = 'Fix exactly this one SonarQube issue in this one file with the smallest change that keeps behaviour the same. Do not edit any other file, add dependencies, run git commit or git push, or open .env. If previousRejectionReasons is not empty, address them.';
+export const FIX_STEP_INSTRUCTIONS = 'Fix exactly this one SonarQube issue in this one file with the smallest change that keeps behaviour the same. Do not edit any other file, add dependencies, run git commit or git push, or open .env. Do not cause any new SonarQube issue. If previousRejectionReasons is not empty, address them.';
+
+/** Reasons go to Tirion as a command-line argument, and Windows limits the whole command to 32,767 characters. */
+const MAX_REASON_CHARS = 4_000;
+
+const EVIDENCE = 'The target\'s tests pass. Sonar\'s own rule flagged this line before the change, does not flag it now, and found nothing new in the file.' +
+  '\n\nUnified diff:\n{{nodes.fix.content.unified}}\n\nThe whole file after the change:\n{{nodes.fix.content.fileAfterChange}}\n\n';
+export const REVIEW_INPUT = `Issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}\n\n${EVIDENCE}Idempotency key: {{input.tryId}}:review. Return only the required JSON verdict.`;
+export const FINAL_INPUT = `Final check for {{input.tryId}} on issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}\n\nThe SonarQube quality gate passed for this exact commit. ${EVIDENCE}Idempotency key: {{input.tryId}}:final. Return only the required JSON verdict.`;
 
 export interface JobTools {
   prepare(options: RepoOptions): Promise<PreparedWorktree>;
@@ -90,6 +98,8 @@ export interface DiffFile extends JsonObject {
   readonly added: number;
   readonly deleted: number;
   readonly unified: string;
+  /** The whole file after the change. Without it a reviewer has to guess about code outside the diff. */
+  readonly after?: string;
 }
 
 export interface DiffEvidence {
@@ -161,6 +171,7 @@ export async function diffEvidence(options: RepoOptions, worktree: string): Prom
       unified: await gitText(options, worktree, [
         'diff', '--unified=3', '--no-color', '--no-ext-diff', `${base}..HEAD`, '--', path,
       ]),
+      ...(status === 'M' ? { after: await gitText(options, worktree, ['show', `HEAD:${path}`]) } : {}),
     });
   }
   return {
@@ -256,6 +267,14 @@ function diffSafetyReasons(diff: DiffEvidence): string[] {
     }
   }
   return reasons;
+}
+
+/** Say exactly what is still wrong, so the second try has something to act on. */
+function confirmationReasons(result: ConfirmationResult): string[] {
+  const reason = result.reason ?? result.status;
+  if (result.reason !== 'new-findings') return [reason];
+  return result.newFindings.slice(0, 5).map((finding) =>
+    `${reason}: line ${finding.line}: ${finding.ruleId ?? 'parse error'}: ${finding.message}`);
 }
 
 function errorText(error: unknown): string {
@@ -521,7 +540,9 @@ function jobWorkflow(
         ...save('fix', accepted('fix')),
         changedFiles: [...committed.changedFiles],
         commitSha: committed.commitSha,
-        diff: diff.files,
+        diff: diff.files.map(({ after: _after, ...file }) => file as DiffFile),
+        unified: diff.files.map((file) => file.unified).join('\n'),
+        fileAfterChange: diff.files[0]?.after ?? '',
       };
     },
   });
@@ -535,7 +556,7 @@ function jobWorkflow(
       const result = await dependencies.test(state.worktree);
       return result.exitCode === 0
         ? save('test', accepted('test'))
-        : save('test', rejected('test', [result.output || `exit ${result.exitCode}`]));
+        : save('test', rejected('test', [result.output.slice(-MAX_REASON_CHARS) || `exit ${result.exitCode}`]));
     },
   });
   const confirm = tool({
@@ -554,7 +575,7 @@ function jobWorkflow(
       );
       return result.status === 'confirmed'
         ? save('confirm', accepted('confirm'))
-        : save('confirm', rejected('confirm', [result.reason ?? result.status]));
+        : save('confirm', rejected('confirm', confirmationReasons(result)));
     },
   });
   const publish = tool({
@@ -616,7 +637,7 @@ function jobWorkflow(
       let rejectedBy = outcome?.step ?? 'prepare';
       if (raw !== undefined && raw !== null && raw !== '') {
         const verdict = parseReviewVerdict(raw);
-        rejectedBy = final !== undefined && final !== '' ? 'final' : 'review';
+        rejectedBy = final !== undefined && final !== null && final !== '' ? 'final' : 'review';
         outcome = verdict.verdict === 'no-objection'
           ? accepted(rejectedBy)
           : rejected(rejectedBy, verdict.reasons);
@@ -669,7 +690,7 @@ function jobWorkflow(
       toolStep('test', test, { arguments: key('test') }),
       toolStep('confirm', confirm, { arguments: key('confirm') }),
       agentStep('review', options.agents.specs.reviewer, {
-        input: 'Issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}. Review the real per-file unified diff: {{nodes.fix.content.diff}}. Idempotency key: {{input.tryId}}:review. Return only the required JSON verdict.',
+        input: REVIEW_INPUT,
       }),
       toolStep('publish', publish, {
         arguments: {
@@ -679,7 +700,7 @@ function jobWorkflow(
       }),
       toolStep('gate', gate, { arguments: key('gate') }),
       agentStep('final', options.agents.specs.final, {
-        input: 'Final check for {{input.tryId}} on issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}. Tests, local confirmation and SonarQube passed. Real per-file unified diff: {{nodes.fix.content.diff}}. Idempotency key: {{input.tryId}}:final. Return only the required JSON verdict.',
+        input: FINAL_INPUT,
       }),
       toolStep('record', record, {
         arguments: {
