@@ -428,12 +428,21 @@ describe('Omega job workflow', () => {
     expect(finalModel.calls).toBe(1);
   });
 
-  it('treats a final-provider outage as not done rather than waiting forever', async () => {
-    const { options, tools } = fixture({}, { final: [new Error('503 provider outage')] });
+  it('waits for a busy final model and then finishes the same fix', async () => {
+    const { options, tools } = fixture({}, { final: [
+      new Error('429 ThrottlingException: Too many requests'), '{"verdict":"no-objection","reasons":[]}',
+    ] });
+    expect((await runJob(brief, options)).status).toBe('ready');
+    expect(options.sleep).toHaveBeenCalledWith(5 * 60_000);
+    expect(tools.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a long final-provider outage as not done rather than waiting forever', async () => {
+    const { options, tools } = fixture({}, { final: Array.from({ length: 10 }, () => new Error('503 provider outage')) });
     const result = await runJob(brief, options);
 
     expect(result.status).toBe('final-check-not-done');
     expect(tools.ready).not.toHaveBeenCalled();
-    expect(options.sleep).not.toHaveBeenCalled();
+    expect(vi.mocked(options.sleep!).mock.calls.map(([delayMs]) => delayMs / 60_000)).toEqual([1, 5, 10]);
   });
 });

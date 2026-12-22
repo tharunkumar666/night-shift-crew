@@ -24,7 +24,7 @@ describe('loadConfig', () => {
       providerProfile: 'bedrock',
     });
     expect(config.limits).toEqual({
-      maxTirionRuns: 50,
+      maxTirionRuns: 150,
       maxTirionCostUsd: 25,
       gateTimeoutMs: 900_000,
       gatePollIntervalMs: 10_000,

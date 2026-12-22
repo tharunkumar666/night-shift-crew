@@ -32,7 +32,7 @@ Scout, Reviewer and the final check use AI models through Omega. Fixer runs Tiri
 - One file and at most 40 changed lines per fix. No new, deleted or renamed files.
 - Changes to tests, docs, built files, packages, CI or SonarQube settings are refused.
 - Hiding an issue with `NOSONAR`, `eslint-disable` or `@ts-ignore` is refused.
-- The night stops at 50 Tirion runs or an estimated $25 of Tirion use, whichever comes first. Change these with `MAX_TIRION_RUNS` and `MAX_TIRION_COST_USD`.
+- The night stops at 150 Tirion runs or an estimated $25 of Tirion use, whichever comes first. Change these with `MAX_TIRION_RUNS` and `MAX_TIRION_COST_USD`.
 - PRs go only to your own fork.
 - Tirion and the target's tests never receive the SonarQube or GitHub tokens. Logs remove secrets.
 

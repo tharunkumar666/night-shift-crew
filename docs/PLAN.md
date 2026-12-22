@@ -139,7 +139,7 @@ A paused job keeps its place and doesn't use up a try. Every wait is logged with
 **Spending limits** `[G14]`
 - Set a monthly limit on the provider's website. This is the only hard stop.
 - Set Tirion's own session limit in its `[limits]` settings.
-- The crew has a maximum number of Tirion runs per night, 50 by default, a maximum estimated Tirion cost, $25 by default, and a 10-minute limit for each run.
+- The crew has a maximum number of Tirion runs per night, 150 by default, a maximum estimated Tirion cost, $25 by default, and a 10-minute limit for each run.
 
 **Access tokens** `[G12]`
 - Each program starts with a short list of allowed environment variables. Tirion and the target's tests never receive the SonarQube, GitHub or Omega tokens.

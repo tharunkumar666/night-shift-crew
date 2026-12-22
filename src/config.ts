@@ -158,7 +158,7 @@ export function loadConfig(source: Environment = process.env): CrewConfig {
       providerProfile: text(source, 'TIRION_PROVIDER_PROFILE') ?? 'bedrock',
     },
     limits: {
-      maxTirionRuns: positiveInteger(source, 'MAX_TIRION_RUNS', 50),
+      maxTirionRuns: positiveInteger(source, 'MAX_TIRION_RUNS', 150),
       maxTirionCostUsd: positiveInteger(source, 'MAX_TIRION_COST_USD', 25),
       gateTimeoutMs: positiveInteger(source, 'GATE_TIMEOUT_MS', 15 * 60_000),
       gatePollIntervalMs: positiveInteger(source, 'GATE_POLL_INTERVAL_MS', 10_000),

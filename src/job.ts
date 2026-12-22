@@ -35,6 +35,8 @@ import { Store } from './store.js';
 import { runTirion, type TirionRunOptions, type TirionRunResult } from './tirion.js';
 import { WaitingPolicy, retryDelayMs, type Sleep, type WaitReason } from './waiting.js';
 
+const MAX_FINAL_CHECK_WAIT_MS = 20 * 60_000;
+
 /** A refusal at any of these steps goes back to Tirion once, with the reasons. */
 const RETRYABLE_STEPS = new Set(['fix', 'test', 'confirm', 'review', 'publish', 'gate', 'final']);
 
@@ -410,7 +412,13 @@ export async function runJobTry(
     const failedStep = run.steps.find((step) => step.status === 'failed');
     if (failedStep !== undefined) state.lastStep = failedStep.nodeId;
 
-    if (failedStep?.nodeId === 'final') {
+    const reason = transientReason(run.output);
+    // A busy model is worth a short wait, but a good fix must not hold up the queue for long.
+    const finalFailed = failedStep?.nodeId === 'final';
+    const waitLimitMs = finalFailed ? Math.min(maxTotalWaitMs, MAX_FINAL_CHECK_WAIT_MS) : maxTotalWaitMs;
+    if (finalFailed && (
+      reason === undefined || totalWaitMs + retryDelayMs(reason, waiting.waitCount(runId)) > waitLimitMs
+    )) {
       return {
         status: 'final-check-not-done',
         reasons: ['final check not done'],
@@ -419,10 +427,9 @@ export async function runJobTry(
         commitSha: state.commitSha,
       };
     }
-    const reason = transientReason(run.output);
     if (reason !== undefined) {
       const delayMs = retryDelayMs(reason, waiting.waitCount(runId));
-      if (totalWaitMs + delayMs > maxTotalWaitMs) {
+      if (totalWaitMs + delayMs > waitLimitMs) {
         return {
           status: 'deferred',
           reasons: [`deferred after ${totalWaitMs} ms of waiting`],
