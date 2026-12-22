@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import {
   AgentWorkflowRunner,
   OmegaRuntime,
@@ -290,10 +291,6 @@ function transientReason(error: unknown): WaitReason | undefined {
   return undefined;
 }
 
-function isFinalUnavailable(state: TryState, output: unknown): boolean {
-  return /model|agent|provider|final|error/i.test(errorText(output));
-}
-
 export async function runJob(brief: ScoutBrief, options: JobOptions): Promise<JobResult> {
   recordHandoff(options.logger, 'Scout', 'Fixer', brief.brief);
   let rejectionReasons: readonly string[] = [];
@@ -406,7 +403,7 @@ export async function runJobTry(
     const failedStep = run.steps.find((step) => step.status === 'failed');
     if (failedStep !== undefined) state.lastStep = failedStep.nodeId;
 
-    if (run.steps.some((step) => step.nodeId === 'final') && isFinalUnavailable(state, run.output)) {
+    if (failedStep?.nodeId === 'final') {
       return {
         status: 'final-check-not-done',
         reasons: ['final check not done'],
@@ -556,7 +553,7 @@ function jobWorkflow(
       const result = await dependencies.test(state.worktree);
       return result.exitCode === 0
         ? save('test', accepted('test'))
-        : save('test', rejected('test', [result.output.slice(-MAX_REASON_CHARS) || `exit ${result.exitCode}`]));
+        : save('test', rejected('test', [stripVTControlCharacters(result.output).slice(-MAX_REASON_CHARS) || `exit ${result.exitCode}`]));
     },
   });
   const confirm = tool({
@@ -643,7 +640,7 @@ function jobWorkflow(
           : rejected(rejectedBy, verdict.reasons);
       }
       if (outcome === undefined) throw new Error('No workflow outcome to record.');
-      const canMarkReady = rejectedBy === 'final' && outcome.accepted && state.lastStep === 'gate' &&
+      const canMarkReady = rejectedBy === 'final' && outcome.accepted && state.outcome?.step === 'gate' &&
         state.outcome?.accepted === true && state.pullRequest !== undefined;
       if (canMarkReady) {
         await dependencies.ready(options.repo, state.pullRequest!.number);

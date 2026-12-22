@@ -238,10 +238,7 @@ async function existingPullRequest(options: RepoOptions): Promise<PullRequest | 
 
 export async function markPullRequestReady(options: RepoOptions, pullRequestNumber: number): Promise<void> {
   const fork = configuredFork(options);
-  const { baseBranch } = paths(options);
-  await ghChecked(options, [
-    'pr', 'ready', String(pullRequestNumber), '--repo', fork, '--base', baseBranch,
-  ]);
+  await ghChecked(options, ['pr', 'ready', String(pullRequestNumber), '--repo', fork]);
 }
 
 export async function openDraftPullRequest(options: RepoOptions): Promise<PullRequest> {

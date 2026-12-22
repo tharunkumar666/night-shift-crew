@@ -1,7 +1,7 @@
 import { access, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openDraftPullRequest, prepareWorktree, publish } from '../src/repo.js';
+import { markPullRequestReady, openDraftPullRequest, prepareWorktree, publish } from '../src/repo.js';
 import { createRepoFixture, git, jsonLines, type RepoFixture } from './repo-fixture.js';
 
 let fixture: RepoFixture;
@@ -43,6 +43,7 @@ describe('repository worktrees and publishing', () => {
 
     const first = await publish(fixture.options);
     const second = await publish(fixture.options);
+    await markPullRequestReady(fixture.options, first.pullRequest.number);
 
     expect(first.createdCommit).toBe(true);
     expect(second.createdCommit).toBe(false);
@@ -66,7 +67,7 @@ describe('repository worktrees and publishing', () => {
     for (const args of ghCalls) {
       expect(args).toContain('--repo');
       expect(args[args.indexOf('--repo') + 1]).toBe('owner/fork');
-      if (args[0] === 'pr') {
+      if (args[0] === 'pr' && args[1] !== 'ready') {
         expect(args).toContain('--base');
         expect(args[args.indexOf('--base') + 1]).toBe('master');
       }

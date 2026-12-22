@@ -117,6 +117,11 @@ export async function createRepoFixture(): Promise<RepoFixture> {
       const pr = { number: 1, url: 'https://example.test/pr/1', isDraft: true };
       fs.writeFileSync(statePath, JSON.stringify([pr]));
       process.stdout.write(pr.url + '\n');
+    } else if (args[0] === 'pr' && args[1] === 'ready') {
+      // The real command accepts only a number and --repo.
+      if (args.length !== 5 || args[2] !== '1' || args[3] !== '--repo' || args[4] !== 'owner/fork') {
+        console.error('unknown flag'); process.exit(1);
+      }
     } else if (args[0] === 'auth' && args[1] === 'setup-git') {
       process.exitCode = 0;
     } else {

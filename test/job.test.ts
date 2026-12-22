@@ -393,6 +393,21 @@ describe('Omega job workflow', () => {
     expect((await options.store.loadFinishedJob('issue-1'))?.result).toMatchObject({ status: 'final-check-not-done' });
   });
 
+  it('reports the real reason when marking the PR ready fails after a passed final check', async () => {
+    const { options } = fixture({ ready: vi.fn().mockRejectedValue(new Error('gh failed: unknown flag')) });
+    const result = await runJobTry(brief, 1, [], options);
+    expect(result).toMatchObject({ status: 'dropped', rejectedBy: 'record', pullRequest: { number: 7 } });
+    expect(result.reasons.join('')).toContain('unknown flag');
+  });
+
+  it('marks the PR ready after a short GitHub outage without repeating the final check', async () => {
+    const { options, finalModel } = fixture({
+      ready: vi.fn().mockRejectedValueOnce(new Error('503 outage')).mockResolvedValueOnce(undefined),
+    });
+    expect(await runJobTry(brief, 1, [], options)).toMatchObject({ status: 'ready', reasons: [] });
+    expect(finalModel.calls).toBe(1);
+  });
+
   it('treats a final-provider outage as not done rather than waiting forever', async () => {
     const { options, tools } = fixture({}, { final: [new Error('503 provider outage')] });
     const result = await runJob(brief, options);
