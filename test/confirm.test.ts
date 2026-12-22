@@ -60,6 +60,12 @@ describe('confirmRuleChange', () => {
     expect(second).toEqual(first);
   }, 90_000);
 
+  it('works when the target project has its own eslint.config.js', async () => {
+    await files(flagged, fixed);
+    await writeFile(join(directory, 'eslint.config.js'), 'throw new Error("the target config must not be loaded");\n');
+    expect((await confirmRuleChange(options())).status).toBe('confirmed');
+  }, 90_000);
+
   it('confirms only the reported finding when another occurrence shifts but remains', async () => {
     const twoIssues = `export function choose(value: boolean, other: boolean): number {
   // eslint-disable-next-line sonarjs/no-all-duplicated-branches

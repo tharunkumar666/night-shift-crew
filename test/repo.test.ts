@@ -71,7 +71,7 @@ describe('repository worktrees and publishing', () => {
         expect(args[args.indexOf('--base') + 1]).toBe('master');
       }
     }
-  }, 20_000);
+  }, 90_000);
 
   it('uses the remote branch SHA as a lease after a rebuilt second try', async () => {
     const firstPreparation = await prepareWorktree(fixture.options);

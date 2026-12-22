@@ -179,7 +179,8 @@ async function lintFile(
     '--', filePath,
   ], {
     cwd: dirname(filePath),
-    env: buildChildEnv('test', options.environment),
+    // Our config is the older style. Without this, ESLint switches style when the target has eslint.config.js.
+    env: { ...buildChildEnv('test', options.environment), ESLINT_USE_FLAT_CONFIG: 'false' },
     timeoutMs: 120_000,
   });
   if (report.exitCode !== 0 && report.exitCode !== 1) {
