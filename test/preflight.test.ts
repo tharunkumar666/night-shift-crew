@@ -1,9 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { access, readFile } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelProvider } from '@future-agi/omega-core';
 import { loadConfig } from '../src/config.js';
-import { performPreflight, runPreflight } from '../src/preflight.js';
+import { performPreflight, preflightMain, runPreflight } from '../src/preflight.js';
 import type { CommandResult, CommandSpec } from '../src/process.js';
 import type { SonarIssue } from '../src/sonar.js';
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 const issues: SonarIssue[] = Array.from({ length: 40 }, (_, index) => ({
   key: `issue-${index}`,
@@ -142,5 +146,64 @@ describe('preflight', () => {
       detail: 'target tests failed on run 2 of 3.',
     });
     expect(run.mock.calls.filter(([, args]) => args[0] === 'test')).toHaveLength(2);
+  });
+
+  it('runs a tiny headless Tirion prompt in a cleaned temporary folder with the configured model', async () => {
+    const { dependencies, run } = fixture();
+
+    await performPreflight(dependencies);
+
+    const call = run.mock.calls.find(([spec]) => spec.executable === 'tirion');
+    expect(call).toBeDefined();
+    const [, args, options] = call as unknown as [
+      CommandSpec,
+      readonly string[],
+      { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv },
+    ];
+    expect(args).not.toContain('--version');
+    expect(args[args.indexOf('--prompt') + 1]).toBe('Reply with OK only. Do not edit files.');
+    expect(args[args.indexOf('--cd') + 1]).toBe(options.cwd);
+    expect(args[args.indexOf('--timeout') + 1]).toBe('120');
+    expect(args[args.indexOf('--build-provider-profile') + 1]).toBe('bedrock');
+    expect(args[args.indexOf('--build-base-model') + 1]).toBe('qwen.qwen3-coder-next');
+    expect(options.timeoutMs).toBe(120_000);
+    expect(options.cwd).toContain('night preflight');
+    expect(isAbsolute(options.env['TIRION_SETTINGS_PATH'] ?? '')).toBe(true);
+    expect(options.env['TIRION_SETTINGS_PATH']).toBe(resolve('../tirion-config/settings.toml'));
+    expect(options.env['SONAR_TOKEN']).toBeUndefined();
+    await expect(access(options.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+    const githubOptions = (run.mock.calls.find(([spec]) => spec.executable === 'gh') as unknown as [
+      CommandSpec, readonly string[], { env: NodeJS.ProcessEnv },
+    ])[2];
+    expect(githubOptions.env['TIRION_SETTINGS_PATH']).toBeUndefined();
+  });
+
+  it('fails the Tirion check when the headless prompt exits non-zero', async () => {
+    const { dependencies } = fixture({
+      run: (spec, args) => {
+        if (spec.executable === 'tirion') return result({ exitCode: 1 });
+        if (spec.executable === 'powershell.exe') {
+          return result({ stdout: args[0]?.includes('PowerStatus') ? 'Online' : 'clear' });
+        }
+        return result();
+      },
+    });
+
+    const results = await performPreflight(dependencies);
+    expect(results.find((result) => result.name === 'Tirion')).toMatchObject({ passed: false });
+  });
+
+  it('loads the startup env file silently before validating preflight configuration', async () => {
+    const loadEnv = vi.spyOn(process, 'loadEnvFile').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(preflightMain({ MAX_TIRION_RUNS: '0' })).resolves.toBe(1);
+    expect(loadEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds before both npm entrypoints', async () => {
+    const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(packageJson.scripts.prestart).toBe('npm run build');
+    expect(packageJson.scripts.prepreflight).toBe('npm run build');
   });
 });

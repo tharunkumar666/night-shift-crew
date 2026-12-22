@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createBedrockProvider, type ModelProvider, type ModelRequest } from '@future-agi/omega-core';
 import { createAgentSpecs, selectScoutIssues } from './agents.js';
@@ -13,6 +15,7 @@ import { redactText } from './log.js';
 import { runCommand, type CommandSpec } from './process.js';
 import { defaultNpmProgram } from './repo.js';
 import { SonarClient, type SonarIssue } from './sonar.js';
+import { withTirionSettingsPath } from './tirion.js';
 
 export interface PreflightDependencies {
   readonly config: CrewConfig;
@@ -59,10 +62,11 @@ async function checkedCommand(
   environment: Environment,
   program: 'github' | 'tirion' | 'test',
   cwd?: string,
+  timeoutMs = 30_000,
 ) {
   const result = await run(spec, args, {
     env: buildChildEnv(program, environment),
-    timeoutMs: 30_000,
+    timeoutMs,
     ...(cwd === undefined ? {} : { cwd }),
   });
   if (result.timedOut || result.exitCode !== 0) throw commandFailure(name);
@@ -87,6 +91,24 @@ async function answerCrewModel(model: ModelProvider, config: CrewConfig): Promis
     modalities: ['text'],
   } as unknown as ModelRequest;
   await model.generate(request);
+}
+
+async function answerTirion(config: CrewConfig, environment: Environment, run: typeof runCommand): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), 'night preflight '));
+  try {
+    await checkedCommand(run, TIRION, [
+      '--prompt', 'Reply with OK only. Do not edit files.',
+      '--cd', directory,
+      '--access', 'workspace',
+      '--prompt-permission-mode', 'fail-on-ask',
+      '--timeout', '120',
+      '--result-file', join(directory, 'result.json'),
+      '--build-provider-profile', config.run.providerProfile,
+      '--build-base-model', config.models.tirion,
+    ], 'Tirion', withTirionSettingsPath(environment), 'tirion', directory, 120_000);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export async function performPreflight(
@@ -119,8 +141,8 @@ export async function performPreflight(
       return 'answered';
     },
     async () => {
-      await checkedCommand(run, TIRION, ['--version'], 'Tirion', environment, 'tirion');
-      return 'answered';
+      await answerTirion(config, environment, run);
+      return 'headless prompt answered';
     },
     async () => {
       const model = dependencies.crewModel ?? await defaultCrewModel(config, environment);
@@ -205,6 +227,11 @@ export async function runPreflight(
 
 export async function preflightMain(environment: Environment = process.env): Promise<number> {
   try {
+    try {
+      process.loadEnvFile();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     return await runPreflight({ config: loadConfig(environment), environment });
   } catch (error) {
     console.error(`FAIL configuration: ${redactText(error instanceof Error ? error.message : String(error))}`);

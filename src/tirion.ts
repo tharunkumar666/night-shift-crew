@@ -1,4 +1,5 @@
 import { readFile, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { buildChildEnv } from './child-env.js';
 import type { Environment } from './config.js';
 import { atomicWriteFile } from './store.js';
@@ -73,6 +74,17 @@ export interface LeftoverOptions {
 export type LeftoverResult = 'stopped' | 'not-found' | 'not-matched';
 
 const DEFAULT_PROGRAM: CommandSpec = { executable: 'tirion' };
+export const DEFAULT_TIRION_SETTINGS_PATH = '../tirion-config/settings.toml';
+
+export function withTirionSettingsPath(environment: Environment): Environment {
+  const configured = environment['TIRION_SETTINGS_PATH']?.trim();
+  return {
+    ...environment,
+    TIRION_SETTINGS_PATH: resolve(configured === undefined || configured === ''
+      ? DEFAULT_TIRION_SETTINGS_PATH
+      : configured),
+  };
+}
 
 function statusFromText(value: string): TirionStatus | undefined {
   const normalized = value.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-');

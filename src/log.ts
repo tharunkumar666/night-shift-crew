@@ -91,7 +91,7 @@ export interface LoggerOptions {
 }
 
 export class RunLogger {
-  readonly #filePath: string;
+  #filePath: string;
   readonly #secrets: readonly string[];
   readonly #now: () => Date;
   readonly #mirror: ((line: string) => void) | undefined;
@@ -102,6 +102,11 @@ export class RunLogger {
     this.#now = options.now ?? (() => new Date());
     this.#mirror = options.mirror;
     mkdirSync(dirname(options.filePath), { recursive: true });
+  }
+
+  setFilePath(filePath: string): void {
+    this.#filePath = filePath;
+    mkdirSync(dirname(filePath), { recursive: true });
   }
 
   debug(message: string, fields: Record<string, unknown> = {}): void {

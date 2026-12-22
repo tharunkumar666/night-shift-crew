@@ -6,14 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OmegaRuntime, ProviderRegistry } from '@future-agi/omega-core';
 import { scriptedModel } from '@future-agi/omega-core/testing';
 import { CrewAgents, CREW_MODEL, FINAL_MODEL, type ScoutBrief } from '../src/agents.js';
-import { loadConfig } from '../src/config.js';
-import { JobStoppedError, runJobTry, type JobOptions, type JobTools } from '../src/job.js';
+import { configuredSecrets, loadConfig } from '../src/config.js';
+import { JobStoppedError, runJobTry, type JobOptions, type JobResult, type JobTools } from '../src/job.js';
 import { acquireCrewLock } from '../src/lock.js';
 import { RunLogger } from '../src/log.js';
 import { createCrewDependencies, main, runCrew } from '../src/main.js';
+import { localNightId } from '../src/night.js';
 import type { SonarClient } from '../src/sonar.js';
 import { Store, atomicWriteFile } from '../src/store.js';
 import type { Sleep } from '../src/waiting.js';
+
+const START_TIME = Date.UTC(2026, 0, 2);
+const NIGHT_ID = localNightId(new Date(START_TIME));
 
 let directory: string;
 beforeEach(async () => {
@@ -58,7 +62,7 @@ function fixture(options: {
   found?: ScoutBrief[];
   tools?: JobTools;
 } = {}) {
-  let time = Date.UTC(2026, 0, 2);
+  let time = START_TIME;
   const now = () => time;
   const sleep: Sleep = options.sleep ?? (async (delayMs) => { time += delayMs; });
   const config = loadConfig({
@@ -68,18 +72,20 @@ function fixture(options: {
     TARGET_REPO: directory,
     TARGET_FORK: 'owner/fork',
     SONAR_PROJECT_KEY: 'project',
+    SONAR_TOKEN: 'night-secret',
     RUN_DURATION_MS: String(options.durationMs ?? 1000),
     ISSUE_REFRESH_MS: String(options.refreshMs ?? 200),
     MAX_TIRION_RUNS: String(options.maxRuns ?? 50),
   });
   const store = new Store(config.run.stateDirectory, () => new Date(now()));
   const logger = new RunLogger({
-    filePath: join(directory, 'runs', '2026-01-02', 'night.log'),
+    filePath: join(directory, 'runs', NIGHT_ID, 'night.log'),
+    secrets: configuredSecrets(config),
     now: () => new Date(now()),
   });
   const providers = new ProviderRegistry()
-    .register(scriptedModel({ id: `bedrock:${CREW_MODEL}`, turns: ['{"verdict":"no-objection","reasons":[]}'] }))
-    .register(scriptedModel({ id: `bedrock:${FINAL_MODEL}`, turns: ['{"verdict":"no-objection","reasons":[]}'] }));
+    .register(scriptedModel({ id: `bedrock:${CREW_MODEL}`, turns: ['{"verdict":"no-objection","reasons":[]}', '{"verdict":"no-objection","reasons":[]}'] }))
+    .register(scriptedModel({ id: `bedrock:${FINAL_MODEL}`, turns: ['{"verdict":"no-objection","reasons":[]}', '{"verdict":"no-objection","reasons":[]}'] }));
   const runtime = new OmegaRuntime({ providers });
   const agents = new CrewAgents(runtime, providers);
   const sonar = { waitForQualityGate: vi.fn() } as unknown as SonarClient;
@@ -91,6 +97,7 @@ function fixture(options: {
     } as const,
     scout,
     tools,
+    advance: (delayMs: number) => { time += delayMs; },
   };
 }
 
@@ -126,6 +133,19 @@ function savedJobOptions(
   };
 }
 
+async function writeCurrentNight(
+  dependencies: ReturnType<typeof fixture>['dependencies'],
+  startedAtMs = dependencies.now(),
+  deadlineMs = dependencies.now() + dependencies.config.run.durationMs,
+): Promise<void> {
+  await atomicWriteFile(join(directory, 'state', 'current-night.json'), `${JSON.stringify({
+    version: 1,
+    id: NIGHT_ID,
+    startedAt: new Date(startedAtMs).toISOString(),
+    deadline: new Date(deadlineMs).toISOString(),
+  })}\n`);
+}
+
 describe('night crew loop', () => {
   it('logs quiet periods, refreshes every 20-minute interval, and writes a final report at the deadline', async () => {
     const { dependencies, scout } = fixture();
@@ -135,11 +155,11 @@ describe('night crew loop', () => {
     expect(result.state.waitingMs).toBe(1000);
     expect(result.state.stopReason).toBe('deadline reached');
     expect(scout).toHaveBeenCalledTimes(5);
-    const log = await readFile(join(directory, 'runs', '2026-01-02', 'night.log'), 'utf8');
+    const log = await readFile(join(directory, 'runs', NIGHT_ID, 'night.log'), 'utf8');
     const lines = log.trim().split('\n').map((line) => JSON.parse(line));
     expect(lines.every((line) => typeof line.timestamp === 'string')).toBe(true);
     expect(lines.filter((line) => line.message === 'quiet')).toHaveLength(5);
-    const report = await readFile(join(directory, 'runs', '2026-01-02', 'report.md'), 'utf8');
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
     expect(report).toContain('Jobs tried: 0; passed: 0; failed: 0');
     expect(report).toContain('Time spent waiting: 0.0 minutes');
   });
@@ -160,8 +180,10 @@ describe('night crew loop', () => {
     expect(result.state.jobs[0]?.issueKey).toBe(queued.key);
     expect(tools.prepare).toHaveBeenCalledTimes(1);
     expect(tools.fix).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(tools.fix).mock.calls[0]?.[0].environment?.['TIRION_SETTINGS_PATH'])
+      .toBe(resolve('../tirion-config/settings.toml'));
     expect(tools.ready).toHaveBeenCalledTimes(1);
-    const report = await readFile(join(directory, 'runs', '2026-01-02', 'report.md'), 'utf8');
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
     expect(report).toContain('[Open PR](https://example.test/pr/7)');
     expect(report).toContain('SonarQube quality gate passed for the exact commit');
   });
@@ -180,22 +202,91 @@ describe('night crew loop', () => {
     expect(result.state.stopReason).toBe(`stopped by ${signal}`);
     const lock = acquireCrewLock(join(directory, 'state', 'crew.lock'));
     lock.release();
-    const report = await readFile(join(directory, 'runs', '2026-01-02', 'report.md'), 'utf8');
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
     expect(report).toContain(`Stopped: stopped by ${signal}`);
   });
 
-  it('writes a crash report and exits non-zero when issue discovery fails', async () => {
-    const { dependencies, scout } = fixture();
+  it('stops only after issue refreshes have failed continuously for 60 minutes', async () => {
+    const { dependencies, scout } = fixture({ durationMs: 3_601_000, refreshMs: 1_200_000 });
     scout.mockRejectedValue(new Error('SonarQube offline'));
 
     const result = await runCrew(dependencies);
 
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(0);
     expect(result.state.cleanExit).toBe(true);
-    expect(result.state.stopReason).toBe('run ended with an error');
-    const report = await readFile(join(directory, 'runs', '2026-01-02', 'report.md'), 'utf8');
-    expect(report).toContain('SonarQube offline');
-    expect(report).toContain('Stopped: run ended with an error');
+    expect(result.state.stopReason).toBe('issue refresh failed continuously for 60 minutes');
+    expect(scout).toHaveBeenCalledTimes(4);
+    expect(result.state.waitingMs).toBe(3_600_000);
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
+    expect(report).toContain('Stopped: issue refresh failed continuously for 60 minutes');
+    const log = await readFile(join(directory, 'runs', NIGHT_ID, 'night.log'), 'utf8');
+    expect(log).toContain('SonarQube offline');
+    expect(log).toContain('keeping the current queue');
+  });
+
+  it('drops a thrown job with a redacted error and continues with the next job', async () => {
+    const second = { ...brief, key: 'issue-2', path: 'src/b.ts' };
+    const tools = toolsFixture();
+    vi.mocked(tools.showBase).mockRejectedValueOnce(new Error('job exploded with night-secret'));
+    const { dependencies } = fixture({ tools, found: [brief, second], durationMs: 5000 });
+
+    const result = await runCrew(dependencies);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.state.jobs.map((job) => job.result.status)).toEqual(['dropped', 'ready']);
+    expect(result.state.jobs[0]?.result.reasons[0]).toBe('job exploded with [REDACTED]');
+    expect((await dependencies.store.loadFinishedJob<JobResult>(brief.key))?.result.status).toBe('dropped');
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
+    expect(report).toContain('Jobs tried: 2; passed: 1; failed: 1');
+    expect(report).not.toContain('night-secret');
+  });
+
+  it('drops a failed resume and still takes new work', async () => {
+    let stopped = false;
+    const tools = toolsFixture();
+    vi.mocked(tools.prepare).mockImplementation(async () => {
+      stopped = true;
+      return { worktree: join(directory, 'work tree'), branch: 'night/issue-1', baseBranch: 'master' };
+    });
+    const second = { ...brief, key: 'issue-2', path: 'src/b.ts' };
+    const { dependencies } = fixture({ tools, found: [second], durationMs: 5000 });
+    const options = savedJobOptions(dependencies, brief, () => stopped);
+    await expect(runJobTry(brief, 1, [], options)).rejects.toBeInstanceOf(JobStoppedError);
+    stopped = false;
+    vi.mocked(tools.showBase).mockRejectedValueOnce(new Error('resume exploded with night-secret'));
+
+    const result = await runCrew(dependencies);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.state.jobs.map((job) => [job.issueKey, job.result.status])).toEqual([
+      [brief.key, 'dropped'],
+      [second.key, 'ready'],
+    ]);
+    expect(result.state.jobs[0]?.result.rejectedBy).toBe('resume');
+    expect(result.state.jobs[0]?.result.reasons[0]).toBe('resume exploded with [REDACTED]');
+    expect(tools.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps queued jobs through a Scout refresh failure and retries on schedule', async () => {
+    const second = { ...brief, key: 'issue-2', path: 'src/b.ts' };
+    const tools = toolsFixture();
+    const { dependencies, scout, advance } = fixture({ tools, durationMs: 400, refreshMs: 200 });
+    scout.mockResolvedValueOnce([brief, second]).mockRejectedValueOnce(new Error('Scout offline'));
+    let preparations = 0;
+    vi.mocked(tools.prepare).mockImplementation(async () => {
+      preparations += 1;
+      if (preparations === 1) advance(200);
+      return { worktree: join(directory, 'work tree'), branch: 'night/issue-1', baseBranch: 'master' };
+    });
+
+    const result = await runCrew(dependencies);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.state.jobs.map((job) => job.result.status)).toEqual(['ready', 'ready']);
+    expect(scout).toHaveBeenCalledTimes(2);
+    const log = await readFile(join(directory, 'runs', NIGHT_ID, 'night.log'), 'utf8');
+    expect(log).toContain('Scout offline');
+    expect(log).toContain('keeping the current queue');
   });
 
   it('resumes an unfinished checkpoint in process without repeating prepare', async () => {
@@ -235,9 +326,10 @@ describe('night crew loop', () => {
 
   it('records a previous unclean exit even when there is no checkpoint to resume', async () => {
     const { dependencies } = fixture({ durationMs: 1 });
-    await atomicWriteFile(join(directory, 'state', 'nights', '2026-01-02.json'), `${JSON.stringify({
+    await writeCurrentNight(dependencies);
+    await atomicWriteFile(join(directory, 'state', 'nights', `${NIGHT_ID}.json`), `${JSON.stringify({
       version: 1,
-      date: '2026-01-02',
+      date: NIGHT_ID,
       startedAt: new Date(dependencies.now()).toISOString(),
       cleanExit: false,
       tirionRuns: 0,
@@ -250,7 +342,7 @@ describe('night crew loop', () => {
 
     expect(result.state.crashes).toHaveLength(1);
     expect(result.state.crashes[0]?.runId).toBeUndefined();
-    const report = await readFile(join(directory, 'runs', '2026-01-02', 'report.md'), 'utf8');
+    const report = await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8');
     expect(report).toContain('no unfinished checkpoint required resumption');
   });
 
@@ -312,9 +404,10 @@ describe('night crew loop', () => {
     const { dependencies, tools } = fixture({ durationMs: 1 });
     const initial = await runJobTry(brief, 1, [], savedJobOptions(dependencies, brief));
     await dependencies.store.finishJob(brief.key, initial);
-    await atomicWriteFile(join(directory, 'state', 'nights', '2026-01-02.json'), `${JSON.stringify({
+    await writeCurrentNight(dependencies);
+    await atomicWriteFile(join(directory, 'state', 'nights', `${NIGHT_ID}.json`), `${JSON.stringify({
       version: 1,
-      date: '2026-01-02',
+      date: NIGHT_ID,
       startedAt: new Date(dependencies.now()).toISOString(),
       cleanExit: false,
       tirionRuns: 1,
@@ -345,6 +438,7 @@ describe('night crew loop', () => {
 
   it('runs the real main entrypoint with isolated stand-ins and writes its report', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const loadEnv = vi.spyOn(process, 'loadEnvFile').mockImplementation(() => undefined);
     const driver = resolve(fileURLToPath(new URL('.', import.meta.url)), 'fixtures', 'dependencies-driver.mjs');
 
     const exitCode = await main({
@@ -358,13 +452,16 @@ describe('night crew loop', () => {
     });
 
     expect(exitCode).toBe(0);
+    expect(loadEnv).toHaveBeenCalledTimes(1);
+    const activeNight = JSON.parse(await readFile(join(directory, 'entry-state', 'current-night.json'), 'utf8'));
     const report = await readFile(join(
-      directory, 'entry-runs', new Date().toISOString().slice(0, 10), 'report.md',
+      directory, 'entry-runs', activeNight.id, 'report.md',
     ), 'utf8');
     expect(report).toContain('Jobs tried: 0; passed: 0; failed: 0');
   });
 
   it('returns a non-zero main result for invalid configuration', async () => {
+    vi.spyOn(process, 'loadEnvFile').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await expect(main({ MAX_TIRION_RUNS: '0' })).resolves.toBe(1);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('MAX_TIRION_RUNS'));

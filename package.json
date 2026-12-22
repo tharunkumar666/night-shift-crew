@@ -10,7 +10,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prestart": "npm run build",
     "start": "node dist/main.js",
+    "prepreflight": "npm run build",
     "preflight": "node dist/preflight.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

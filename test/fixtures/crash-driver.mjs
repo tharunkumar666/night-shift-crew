@@ -64,6 +64,12 @@ export async function createCrewDependencies() {
     agents,
     sonar: {},
     tools,
-    scout: async () => [brief],
+    scout: async () => {
+      if (process.env.CREW_TEST_STOP_AFTER_READY === '1') {
+        process.emit('SIGTERM');
+        return [];
+      }
+      return [brief];
+    },
   };
 }

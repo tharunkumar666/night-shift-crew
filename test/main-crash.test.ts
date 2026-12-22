@@ -27,13 +27,14 @@ afterEach(async () => {
   if (directory !== undefined) await rm(directory, { recursive: true, force: true });
 });
 
-function startMain(durationMs: string) {
+function startMain(durationMs: string, stopAfterReady = false) {
   const child = spawn(process.execPath, [mainPath], {
     cwd: root,
     env: {
       ...buildChildEnv('test'),
       CREW_DEPENDENCIES_MODULE: driverPath,
       CREW_TEST_DIRECTORY: directory,
+      CREW_TEST_STOP_AFTER_READY: stopAfterReady ? '1' : '',
       RUNS_DIRECTORY: join(directory, 'runs'),
       STATE_DIRECTORY: join(directory, 'state'),
       WORKTREE_ROOT: join(directory, 'worktrees'),
@@ -98,7 +99,8 @@ describe('main crash recovery', () => {
     const killed = await exitWithin(first.child, first.completion);
     expect(killed.code).not.toBe(0);
 
-    const second = startMain('1');
+    const second = startMain('1', true);
+    const finishedJobPath = join(directory, 'state', 'finished-jobs', 'issue-1.json');
     const finished = await exitWithin(second.child, second.completion);
     expect(finished.output).not.toContain('crew run failed');
     expect(finished.code).toBe(0);
@@ -118,11 +120,13 @@ describe('main crash recovery', () => {
       gate: 1,
       record: 1,
     });
-    const finishedJob = JSON.parse(await readFile(join(directory, 'state', 'finished-jobs', 'issue-1.json'), 'utf8'));
+    const finishedJob = JSON.parse(await readFile(finishedJobPath, 'utf8'));
     expect(finishedJob.result).toMatchObject({ status: 'ready', commitSha: 'sha-one' });
     const checkpoint = JSON.parse(await readFile(join(directory, 'state', 'checkpoints', 'issue-1%3Atry-1.json'), 'utf8'));
     expect(checkpoint.checkpoint.phase).toBe('finished');
-    const report = await readFile(join(directory, 'runs', new Date().toISOString().slice(0, 10), 'report.md'), 'utf8');
+    const activeNight = JSON.parse(await readFile(join(directory, 'state', 'current-night.json'), 'utf8'));
+    expect(activeNight.deadline).toBe(new Date(Date.parse(activeNight.startedAt) + 600_000).toISOString());
+    const report = await readFile(join(directory, 'runs', activeNight.id, 'report.md'), 'utf8');
     expect(report).toContain('[Open PR](https://example.test/pr/7)');
     expect(report).toContain('work resumed from issue-1:try-1');
     expect(report).toContain('Jobs tried: 1; passed: 1; failed: 0');

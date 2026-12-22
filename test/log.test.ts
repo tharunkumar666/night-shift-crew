@@ -87,4 +87,24 @@ describe('RunLogger', () => {
     }
     expect(mirror.mock.calls.map(([line]) => `${line}\n`).join('')).toBe(contents);
   });
+
+  it('retargets the same logger without losing its clock, mirror, or redaction', () => {
+    const mirror = vi.fn();
+    const logger = new RunLogger({
+      filePath: join(directory, 'first.log'),
+      secrets: ['literal-secret'],
+      now: () => new Date('2026-01-02T03:04:05.000Z'),
+      mirror,
+    });
+    logger.info('first');
+    logger.setFilePath(join(directory, 'nested', 'second.log'));
+    logger.info('literal-secret');
+
+    expect(readFileSync(join(directory, 'first.log'), 'utf8')).toContain('first');
+    const second = readFileSync(join(directory, 'nested', 'second.log'), 'utf8');
+    expect(second).toContain('2026-01-02T03:04:05.000Z');
+    expect(second).toContain(REDACTED);
+    expect(second).not.toContain('literal-secret');
+    expect(mirror).toHaveBeenCalledTimes(2);
+  });
 });
