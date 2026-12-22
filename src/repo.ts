@@ -10,6 +10,7 @@ export interface RepoOptions {
   readonly worktreeRoot: string;
   readonly issueKey: string;
   readonly configuredFork: string;
+  readonly pullRequestText?: { readonly title: string; readonly body: string };
   readonly repository?: string;
   readonly baseBranch?: string;
   readonly githubToken?: string;
@@ -68,6 +69,13 @@ function paths(options: RepoOptions): PreparedWorktree {
     worktree: join(options.worktreeRoot, `night-${options.issueKey}`),
     branch,
     baseBranch: options.baseBranch ?? 'master',
+  };
+}
+
+function pullRequestText(options: RepoOptions): { readonly title: string; readonly body: string } {
+  return options.pullRequestText ?? {
+    title: `Fix SonarQube issue ${options.issueKey}`,
+    body: `Automated draft for ${options.issueKey}.`,
   };
 }
 
@@ -186,7 +194,7 @@ export async function commitChanges(options: RepoOptions): Promise<CommitResult>
   if (staged.exitCode !== 0 && staged.exitCode !== 1) checked(staged, 'git staged diff');
   const createdCommit = staged.exitCode === 1;
   if (createdCommit) {
-    await gitChecked(options, worktree, ['commit', '-m', `Fix SonarQube issue ${options.issueKey}`]);
+    await gitChecked(options, worktree, ['commit', '-m', pullRequestText(options).title]);
   }
   const commitSha = (await gitChecked(options, worktree, ['rev-parse', 'HEAD'])).stdout.trim();
   return { commitSha, createdCommit, changedFiles: await changedFiles(options) };
@@ -250,8 +258,8 @@ export async function openDraftPullRequest(options: RepoOptions): Promise<PullRe
   const owner = fork.split('/')[0]!;
   await ghChecked(options, [
     'pr', 'create', '--repo', fork, '--base', baseBranch, '--head', `${owner}:${branch}`,
-    '--draft', '--title', `Fix SonarQube issue ${options.issueKey}`,
-    '--body', `Automated draft for ${options.issueKey}.`,
+    '--draft', '--title', pullRequestText(options).title,
+    '--body', pullRequestText(options).body,
   ]);
   const created = await existingPullRequest(options);
   if (created === undefined) throw new Error('Draft pull request was not visible after creation.');

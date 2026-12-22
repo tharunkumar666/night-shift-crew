@@ -40,6 +40,19 @@ describe('morning report', () => {
     expect(report).toContain('Jobs tried: 2; passed: 1; failed: 1');
   });
 
+  it('names the rule and file, links the draft PR and keeps long reasons to one short line', () => {
+    const report = renderReport({ ...state, jobs: [{
+      issueKey: 'k', path: 'src/a.ts', rule: 'javascript:S930',
+      result: {
+        status: 'dropped', reasons: [`line one\n${'x'.repeat(5_000)}`], rejectedBy: 'test', commitSha: undefined,
+        pullRequest: { number: 7, url: 'https://example.test/pr/7', isDraft: true },
+      },
+    }] });
+    expect(report).toContain('- javascript:S930 in src/a.ts (k): line one x');
+    expect(report).toContain('… ([draft PR](https://example.test/pr/7))');
+    expect(report.length).toBeLessThan(1_500);
+  });
+
   it('redacts secrets and honestly reports an interrupted empty run', () => {
     const { finishedAt: _finishedAt, stopReason: _stopReason, ...openState } = state;
     const report = renderReport({

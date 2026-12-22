@@ -52,6 +52,7 @@ const MODEL_ENVIRONMENT = [
   'NVIDIA_API_KEY',
   'CREW_MODEL',
   'TIRION_MODEL',
+  'TIRION_STRONG_MODEL',
   'FINAL_MODEL',
 ] as const;
 

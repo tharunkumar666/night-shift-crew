@@ -60,6 +60,16 @@ describe('confirmRuleChange', () => {
     expect(second).toEqual(first);
   }, 90_000);
 
+  it.each([
+    ['javascript:S7773', 'export const n = parseInt("1", 10);\n', 'export const n = Number.parseInt("1", 10);\n'],
+    ['javascript:S7767', 'export const n = 1.5 >> 0;\n', 'export const n = Math.trunc(1.5);\n'],
+  ])('confirms %s, which SonarQube takes from the unicorn rule pack', async (rule, before, after) => {
+    await files(before, after);
+    expect((await confirmRuleChange({ ...options(), rule, issueLine: 1 })).status).toBe('confirmed');
+    await files(before, before);
+    expect((await confirmRuleChange({ ...options(), rule, issueLine: 1 })).reason).toBe('after-still-flagged');
+  }, 90_000);
+
   it('works when the target project has its own eslint.config.js', async () => {
     await files(flagged, fixed);
     await writeFile(join(directory, 'eslint.config.js'), 'throw new Error("the target config must not be loaded");\n');

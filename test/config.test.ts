@@ -10,6 +10,7 @@ describe('loadConfig', () => {
       crew: 'moonshotai.kimi-k2.5',
       finalReview: 'global.moonshotai.kimi-k3.1',
       tirion: 'qwen.qwen3-coder-next',
+      tirionStrong: 'global.moonshotai.kimi-k3.1',
     });
     expect(config.aws.region).toBe('ap-southeast-2');
     expect(config.sonar.hostUrl).toBe('https://sonarqube.us');
@@ -19,11 +20,12 @@ describe('loadConfig', () => {
       durationMs: 23_400_000,
       issueRefreshMs: 1_200_000,
       stateDirectory: resolve('.state'),
-      tirionTimeoutSeconds: 1800,
+      tirionTimeoutSeconds: 600,
       providerProfile: 'bedrock',
     });
     expect(config.limits).toEqual({
       maxTirionRuns: 50,
+      maxTirionCostUsd: 25,
       gateTimeoutMs: 900_000,
       gatePollIntervalMs: 10_000,
     });
@@ -35,6 +37,7 @@ describe('loadConfig', () => {
       CREW_MODEL: 'crew-model',
       FINAL_MODEL: 'final-model',
       TIRION_MODEL: 'tirion-model',
+      TIRION_STRONG_MODEL: 'strong-model',
       AWS_BEARER_TOKEN_BEDROCK: 'bedrock-test-secret',
       AWS_REGION: 'test-region-1',
       NVIDIA_API_KEY: 'nvidia-test-secret',
@@ -55,11 +58,12 @@ describe('loadConfig', () => {
       TIRION_TIMEOUT_SECONDS: '1800',
       TIRION_PROVIDER_PROFILE: 'profile',
       MAX_TIRION_RUNS: '12',
+      MAX_TIRION_COST_USD: '3',
       GATE_TIMEOUT_MS: '1200',
       GATE_POLL_INTERVAL_MS: '50',
     });
 
-    expect(config.models).toEqual({ crew: 'crew-model', finalReview: 'final-model', tirion: 'tirion-model' });
+    expect(config.models).toEqual({ crew: 'crew-model', finalReview: 'final-model', tirion: 'tirion-model', tirionStrong: 'strong-model' });
     expect(config.aws).toEqual({ bearerToken: 'bedrock-test-secret', region: 'test-region-1' });
     expect(config.sonar.hostUrl).toBe('https://sonar.example.test/sonar');
     expect(config.github.targetFork).toBe('owner/target');
@@ -74,7 +78,7 @@ describe('loadConfig', () => {
       tirionTimeoutSeconds: 1800,
       providerProfile: 'profile',
     });
-    expect(config.limits).toEqual({ maxTirionRuns: 12, gateTimeoutMs: 1200, gatePollIntervalMs: 50 });
+    expect(config.limits).toEqual({ maxTirionRuns: 12, maxTirionCostUsd: 3, gateTimeoutMs: 1200, gatePollIntervalMs: 50 });
     expect(configuredSecrets(config)).toEqual([
       'bedrock-test-secret',
       'nvidia-test-secret',

@@ -112,6 +112,26 @@ describe('Omega job workflow', () => {
     expect(JSON.stringify(finalModel.requests)).toContain('function whole(file) {}');
   });
 
+  it('uses the stronger model for a second try and for hard rules', async () => {
+    const failed = { status: 'failed', exitCode: 1, output: 'permission denied', model: 'm', tokenCounts: undefined, costUsd: undefined, process: undefined };
+    const easy = fixture({ fix: vi.fn().mockResolvedValue(failed) });
+    expect(await runJob(brief, { ...easy.options, strongModel: 'strong' })).toMatchObject({
+      status: 'dropped', rejectedBy: 'fix', reasons: ['Tirion failed: permission denied'],
+    });
+    const models = (tools: JobTools) => vi.mocked(tools.fix).mock.calls.map(([input]) => input.model);
+    expect(models(easy.tools)).toEqual([easy.options.tirion.model, 'strong']);
+
+    const hard = fixture();
+    await runJob({ ...brief, key: 'issue-2', rule: 'javascript:S8786' }, { ...hard.options, strongModel: 'strong' });
+    expect(models(hard.tools)).toEqual(['strong']);
+  });
+
+  it('does not mark a deferred job as finished', async () => {
+    const { options } = fixture({ test: vi.fn().mockRejectedValue(new Error('503 outage')) });
+    expect((await runJob(brief, { ...options, maxTotalWaitMs: 1 })).status).toBe('deferred');
+    expect(await options.store.isJobFinished('issue-1')).toBe(false);
+  });
+
   it('names the Reviewer, not the final check, when the Reviewer refuses a fix', async () => {
     const reject = '{"verdict":"reject","reasons":["changes behaviour"]}';
     const { options, tools } = fixture({}, { review: [reject, reject] });
@@ -148,7 +168,7 @@ describe('Omega job workflow', () => {
       }),
     });
 
-    expect((await runJobTry(brief, 1, [], options)).status).toBe('dropped');
+    expect((await runJobTry(brief, 1, [], options)).status).toBe('retry');
     expect((await runJobTry(brief, 1, [], options)).status).toBe('ready');
 
     expect(tools.prepare).toHaveBeenCalledTimes(1);

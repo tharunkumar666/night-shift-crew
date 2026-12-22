@@ -14,7 +14,7 @@ import {
   type AgentWorkflowStreamEvent,
   type JsonObject,
 } from '@future-agi/omega-core';
-import { excludedScoutPath, CrewAgents, parseReviewVerdict, recordHandoff, type ScoutBrief } from './agents.js';
+import { excludedScoutPath, isHardRule, CrewAgents, parseReviewVerdict, recordHandoff, type ScoutBrief } from './agents.js';
 import { buildChildEnv } from './child-env.js';
 import { confirmRuleChange, type ConfirmationResult } from './confirm.js';
 import { RunLogger } from './log.js';
@@ -35,6 +35,9 @@ import { Store } from './store.js';
 import { runTirion, type TirionRunOptions, type TirionRunResult } from './tirion.js';
 import { WaitingPolicy, retryDelayMs, type Sleep, type WaitReason } from './waiting.js';
 
+/** A refusal at any of these steps goes back to Tirion once, with the reasons. */
+const RETRYABLE_STEPS = new Set(['fix', 'test', 'confirm', 'review', 'publish', 'gate', 'final']);
+
 export class JobStoppedError extends Error {
   constructor() {
     super('Job stopped at a checkpoint boundary.');
@@ -42,7 +45,7 @@ export class JobStoppedError extends Error {
   }
 }
 
-export const FIX_STEP_INSTRUCTIONS = 'Fix exactly this one SonarQube issue in this one file with the smallest change that keeps behaviour the same. Do not edit any other file, add dependencies, run git commit or git push, or open .env. Do not cause any new SonarQube issue. If previousRejectionReasons is not empty, address them.';
+export const FIX_STEP_INSTRUCTIONS = 'Fix exactly this one SonarQube issue in this one file with the smallest change that keeps behaviour the same. Do not edit, create or delete any other file, add dependencies, run the tests (they are run for you afterwards), search the web, run git commit or git push, or open .env. Do not cause any new SonarQube issue. If previousRejectionReasons is not empty, address them.';
 
 /** Reasons go to Tirion as a command-line argument, and Windows limits the whole command to 32,767 characters. */
 const MAX_REASON_CHARS = 4_000;
@@ -72,6 +75,8 @@ export interface JobOptions {
   readonly logger: RunLogger;
   readonly repo: RepoOptions;
   readonly tirion: Omit<TirionRunOptions, 'worktree' | 'prompt'>;
+  /** Used for hard rules, and for the second try of any fix. */
+  readonly strongModel?: string;
   readonly sonar: SonarClient;
   readonly projectKey: string;
   readonly pullRequest?: string;
@@ -281,7 +286,8 @@ function confirmationReasons(result: ConfirmationResult): string[] {
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
-  return JSON.stringify(error);
+  const detail = (error as { error?: unknown } | null)?.error;
+  return typeof detail === 'string' ? detail : JSON.stringify(error);
 }
 
 function transientReason(error: unknown): WaitReason | undefined {
@@ -297,7 +303,8 @@ export async function runJob(brief: ScoutBrief, options: JobOptions): Promise<Jo
   for (const tryNumber of [1, 2] as const) {
     const result = await runJobTry(brief, tryNumber, rejectionReasons, options);
     if (result.status !== 'retry') {
-      await options.store.finishJob(brief.key, result);
+      // A deferred job was never judged, so it must come back to the queue.
+      if (result.status !== 'deferred') await options.store.finishJob(brief.key, result);
       recordHandoff(options.logger, 'Verifier', 'Reporter', `${result.status}: ${result.reasons.join('; ')}`);
       return result;
     }
@@ -439,7 +446,7 @@ export async function runJobTry(
       continue;
     }
     const rejectedBy = state.lastStep;
-    if (tryNumber === 1 && ['test', 'confirm', 'review', 'publish', 'gate', 'final'].includes(rejectedBy)) {
+    if (tryNumber === 1 && RETRYABLE_STEPS.has(rejectedBy)) {
       const reasons = [errorText(run.output)];
       recordHandoff(options.logger, rejectedBy, 'Fixer', reasons.join('; '));
       return {
@@ -452,7 +459,7 @@ export async function runJobTry(
     }
     return {
       status: 'dropped',
-      reasons: [typeof run.output === 'string' ? run.output : JSON.stringify(run.output)],
+      reasons: [errorText(run.output)],
       rejectedBy: state.lastStep,
       pullRequest: state.pullRequest,
       commitSha: state.commitSha,
@@ -509,6 +516,9 @@ function jobWorkflow(
       }, null, 2)}`;
       const result = await dependencies.fix({
         ...options.tirion,
+        model: options.strongModel !== undefined && (tryNumber === 2 || isHardRule(brief.rule))
+          ? options.strongModel
+          : options.tirion.model,
         worktree: state.worktree,
         prompt,
       });
@@ -524,7 +534,9 @@ function jobWorkflow(
       if (result.status === 'usage-limit' || result.status === 'connection-lost' || result.exitCode === 75) {
         throw new Error(`Tirion ${result.status}`);
       }
-      if (result.status !== 'success') return save('fix', rejected('fix', [result.status]));
+      if (result.status !== 'success') return save('fix', rejected('fix', [
+        `Tirion ${result.status}: ${stripVTControlCharacters(result.output).trim().slice(-600)}`,
+      ]));
       const committed = await dependencies.commit(options.repo);
       state.commitSha = committed.commitSha;
       const diff = await dependencies.diff(options.repo, state.worktree);
@@ -655,7 +667,7 @@ function jobWorkflow(
 
       const reasons = outcome.accepted ? [] : outcome.reasons;
       const retry = tryNumber === 1 && !outcome.accepted &&
-        ['test', 'confirm', 'review', 'publish', 'gate', 'final'].includes(rejectedBy);
+        RETRYABLE_STEPS.has(rejectedBy);
       if (retry) recordHandoff(options.logger, rejectedBy, 'Fixer', reasons.join('; '));
       return {
         status: retry ? 'retry' : 'dropped',

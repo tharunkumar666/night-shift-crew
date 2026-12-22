@@ -73,10 +73,18 @@ export function excludedScoutPath(path: string): boolean {
 const MAX_ISSUES_PER_FILE = 4;
 const MIN_LINES_APART = 15;
 
+/** Rewriting a regular expression safely is hard, so these wait until the easier fixes are done. */
+const HARD_RULES = new Set(['S8786']);
+
+export function isHardRule(rule: string): boolean {
+  return HARD_RULES.has(rule.split(':').at(-1)?.toUpperCase() ?? '');
+}
+
 export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
   const files = new Map<string, number[]>();
   const selected: ScoutIssue[] = [];
-  for (const issue of issues) {
+  const easyFirst = [...issues].sort((left, right) => Number(isHardRule(left.rule)) - Number(isHardRule(right.rule)));
+  for (const issue of easyFirst) {
     const sonarKey = issue.rule.split(':').at(-1)?.toUpperCase() ?? '';
     const component = issue.component;
     const separator = component.indexOf(':');

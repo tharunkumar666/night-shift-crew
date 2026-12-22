@@ -24,13 +24,15 @@ Scout, Reviewer and the final check use AI models through Omega. Fixer runs Tiri
 
 - Each step is saved to disk. After a crash or power cut, the crew continues from the last saved step.
 - A rejected fix gets one more try, with the reasons. Then it is dropped and listed in the report.
-- `confirm` runs Sonar's own rule from `eslint-plugin-sonarjs` before and after the change.
+- `confirm` runs the same rule SonarQube uses, before and after the change. The rules come from `eslint-plugin-sonarjs` and `eslint-plugin-unicorn`.
+- Easy issues go first. A cheaper model makes the first try, and a stronger one handles hard rules and second tries.
 
 ## Safety limits
 
 - One file and at most 40 changed lines per fix. No new, deleted or renamed files.
 - Changes to tests, docs, built files, packages, CI or SonarQube settings are refused.
 - Hiding an issue with `NOSONAR`, `eslint-disable` or `@ts-ignore` is refused.
+- The night stops at 50 Tirion runs or an estimated $25 of Tirion use, whichever comes first. Change these with `MAX_TIRION_RUNS` and `MAX_TIRION_COST_USD`.
 - PRs go only to your own fork.
 - Tirion and the target's tests never receive the SonarQube or GitHub tokens. Logs remove secrets.
 

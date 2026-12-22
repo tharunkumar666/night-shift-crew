@@ -188,6 +188,23 @@ export async function createCrewDependencies(environment: Environment = process.
   return { ...base, ...overrides };
 }
 
+function pullRequestText(brief: ScoutBrief, config: CrewConfig, projectKey: string): { title: string; body: string } {
+  const issueUrl = `${config.sonar.hostUrl}/project/issues?${new URLSearchParams({ id: projectKey, open: brief.key }).toString()}`;
+  return {
+    title: `Fix ${brief.rule} in ${brief.path}`,
+    body: [
+      `SonarQube issue: [${brief.rule}](${issueUrl}) at \`${brief.path}:${brief.line}\``,
+      '',
+      `> ${brief.message.replaceAll('\n', ' ')}`,
+      '',
+      'Changed by Tirion, run by Night Shift Crew. Before this PR was opened, the project\'s tests passed, Sonar\'s rule',
+      'no longer flagged the line, and an AI reviewer found no problem.',
+      '',
+      'It stays a draft until the SonarQube quality gate and the final check also pass. A person decides whether to merge it.',
+    ].join('\n'),
+  };
+}
+
 export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunResult> {
   const { config, store, logger } = dependencies;
   const now = dependencies.now ?? Date.now;
@@ -259,14 +276,25 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
   const sigint = (): void => { onSignal('SIGINT'); };
   const sigterm = (): void => { onSignal('SIGTERM'); };
 
+  // One line per issue: a deferred job that runs again later replaces its earlier result.
   const recordResult = async (brief: ScoutBrief, result: JobResult): Promise<void> => {
-    if (!state.jobs.some((job) => job.issueKey === brief.key)) {
-      state = {
-        ...state,
-        jobs: [...state.jobs, { issueKey: brief.key, path: brief.path, result }],
-      };
-    }
+    const entry = { issueKey: brief.key, path: brief.path, rule: brief.rule, result };
+    const position = state.jobs.findIndex((job) => job.issueKey === brief.key);
+    state = {
+      ...state,
+      jobs: position === -1 ? [...state.jobs, entry] : state.jobs.with(position, entry),
+    };
     await persist();
+  };
+
+  let signInFailures = 0;
+  /** Why no more Tirion runs may start tonight, if there is a reason. */
+  const tirionStopReason = (): string | undefined => {
+    if (state.tirionRuns >= config.limits.maxTirionRuns) return 'Tirion run limit reached';
+    if ((state.costUsd ?? 0) >= config.limits.maxTirionCostUsd) return 'Tirion cost limit reached';
+    // Two in a row, so one misread error message cannot end the night.
+    if (signInFailures >= 2) return 'Tirion could not sign in; check its key';
+    return undefined;
   };
 
   const jobOptions = (brief: ScoutBrief, waiting: WaitingPolicy): JobOptions => {
@@ -276,13 +304,16 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
       ...dependencies.tools,
       fix: async (input) => {
         if (stopRequested) throw new ShutdownRequested();
-        if (state.tirionRuns >= config.limits.maxTirionRuns) {
-          throw new Error('Tirion run limit reached; no new run was started.');
-        }
+        const blocked = tirionStopReason();
+        if (blocked !== undefined) throw new Error(`${blocked}; no new run was started.`);
         state = { ...state, tirionRuns: state.tirionRuns + 1 };
         logger.info('Tirion run started', { issue: brief.key, runNumber: state.tirionRuns });
         await persist();
-        return await configuredFix(input);
+        const result = await configuredFix(input);
+        signInFailures = result.status === 'sign-in-problem' ? signInFailures + 1 : 0;
+        state = { ...state, costUsd: (state.costUsd ?? 0) + (result.costUsd ?? 0) };
+        await persist();
+        return result;
       },
     };
     return {
@@ -297,7 +328,9 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
         configuredFork: required.fork,
         baseBranch: config.target.baseBranch,
         environment: dependencies.environment,
+        pullRequestText: pullRequestText(brief, config, required.projectKey),
       },
+      strongModel: config.models.tirionStrong,
       tirion: {
         resultFile: join(config.run.stateDirectory, 'tirion-result.json'),
         processRecordFile: join(config.run.stateDirectory, 'tirion-process.json'),
@@ -391,7 +424,7 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
           });
           result = droppedJob(message, 'resume');
         }
-        await store.finishJob(restored.brief.key, result);
+        if (result.status !== 'deferred') await store.finishJob(restored.brief.key, result);
         recordHandoff(logger, 'Verifier', 'Reporter', `${result.status}: ${result.reasons.join('; ')}`);
         await accountJobWaits();
         await recordResult(restored.brief, result);
@@ -403,7 +436,7 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
     let refreshFailuresStartedAt: number | undefined;
     let queue: ScoutBrief[] = [];
 
-    while (!stopRequested && now() < deadline && state.tirionRuns < config.limits.maxTirionRuns) {
+    while (!stopRequested && now() < deadline && tirionStopReason() === undefined) {
       if (now() >= nextRefreshAt) {
         const scout = dependencies.scout ?? dependencies.agents.scout.bind(dependencies.agents);
         try {
@@ -464,10 +497,9 @@ export async function runCrew(dependencies: CrewDependencies): Promise<CrewRunRe
       await accountJobWaits();
       await recordResult(brief, result);
       logger.info('job finished', { issue: brief.key, status: result.status, reasons: result.reasons });
-      if (state.tirionRuns >= config.limits.maxTirionRuns) stopReason = 'Tirion run limit reached';
     }
     if (stopRequested) stopReason = stopReason.startsWith('stopped by') ? stopReason : 'shutdown requested';
-    else if (state.tirionRuns >= config.limits.maxTirionRuns) stopReason = 'Tirion run limit reached';
+    else stopReason = tirionStopReason() ?? stopReason;
   } catch (error) {
     if (isShutdown(error)) {
       if (!stopReason.startsWith('stopped by')) stopReason = 'shutdown requested';

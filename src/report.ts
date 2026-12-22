@@ -5,6 +5,7 @@ import { atomicWriteFile } from './store.js';
 export interface NightJobRecord {
   readonly issueKey: string;
   readonly path: string;
+  readonly rule?: string;
   readonly result: JobResult;
 }
 
@@ -23,6 +24,7 @@ export interface NightRunState {
   readonly stopReason?: string;
   readonly tirionRuns: number;
   readonly waitingMs: number;
+  readonly costUsd?: number;
   readonly jobs: readonly NightJobRecord[];
   readonly crashes: readonly CrashRecord[];
 }
@@ -33,7 +35,14 @@ function duration(milliseconds: number): string {
 }
 
 function reason(result: JobResult): string {
-  return result.reasons.join('; ') || result.rejectedBy || result.status;
+  const text = result.reasons.join('; ') || result.rejectedBy || result.status;
+  const oneLine = text.replaceAll(/\s+/g, ' ');
+  const draft = result.pullRequest === undefined ? '' : ` ([draft PR](${result.pullRequest.url}))`;
+  return (oneLine.length > 400 ? `${oneLine.slice(0, 400)}…` : oneLine) + draft;
+}
+
+function name(job: NightJobRecord): string {
+  return job.rule === undefined ? job.issueKey : `${job.rule} in ${job.path} (${job.issueKey})`;
 }
 
 export function renderReport(
@@ -53,7 +62,7 @@ export function renderReport(
     `- Hours run: ${duration(elapsedMs)}`,
     `- Time spent waiting: ${duration(state.waitingMs)}`,
     `- Jobs tried: ${state.jobs.length}; passed: ${ready.length}; failed: ${state.jobs.length - ready.length}`,
-    `- Tirion runs: ${state.tirionRuns}`,
+    `- Tirion runs: ${state.tirionRuns}; estimated Tirion cost: $${(state.costUsd ?? 0).toFixed(2)}`,
     `- Stopped: ${state.stopReason ?? (state.cleanExit ? 'completed' : 'run still in progress or interrupted')}`,
     '',
     '## PRs ready for review',
@@ -63,17 +72,17 @@ export function renderReport(
   for (const job of ready) {
     const url = job.result.pullRequest?.url;
     lines.push(
-      `- ${job.issueKey}: ${url === undefined ? 'PR URL unavailable' : `[Open PR](${url})`} — ` +
+      `- ${name(job)}: ${url === undefined ? 'PR URL unavailable' : `[Open PR](${url})`} — ` +
       `commit \`${job.result.commitSha ?? 'unknown'}\`; tests passed; issue confirmed locally; ` +
       'SonarQube quality gate passed for the exact commit; final review returned no objection.',
     );
   }
   lines.push('', '## Dropped fixes', '');
   if (dropped.length === 0) lines.push('None.');
-  for (const job of dropped) lines.push(`- ${job.issueKey}: ${reason(job.result)}`);
+  for (const job of dropped) lines.push(`- ${name(job)}: ${reason(job.result)}`);
   lines.push('', '## Not ready', '');
   if (incomplete.length === 0) lines.push('None.');
-  for (const job of incomplete) lines.push(`- ${job.issueKey} (${job.result.status}): ${reason(job.result)}`);
+  for (const job of incomplete) lines.push(`- ${name(job)} (${job.result.status}): ${reason(job.result)}`);
   lines.push('', '## Crashes and recovery', '');
   if (state.crashes.length === 0) lines.push('None.');
   for (const crash of state.crashes) {

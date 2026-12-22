@@ -44,7 +44,7 @@ it('reports a rename as a delete and an add', async () => {
   expect(diff.files.map((file) => [file.status, file.path])).toEqual([['A', 'renamed.js'], ['D', 'sample.js']]);
 });
 
-it('drops a job when Tirion changed nothing', async () => {
+it('sends the job back when Tirion changed nothing', async () => {
   const providers = new ProviderRegistry();
   const runtime = new OmegaRuntime({ providers });
   const test = vi.fn();
@@ -76,7 +76,7 @@ it('drops a job when Tirion changed nothing', async () => {
     },
   };
   expect(await runJobTry(brief, 1, [], options)).toMatchObject({
-    status: 'dropped', rejectedBy: 'fix', reasons: ['Tirion changed no files'],
+    status: 'retry', rejectedBy: 'fix', reasons: ['Tirion changed no files'],
   });
   expect(test).not.toHaveBeenCalled();
 });

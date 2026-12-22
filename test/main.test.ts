@@ -360,6 +360,31 @@ describe('night crew loop', () => {
     expect(tools.fix).toHaveBeenCalledTimes(1);
   });
 
+  it('stops at the cost limit and reports the cost', async () => {
+    const tools = toolsFixture();
+    vi.mocked(tools.fix).mockResolvedValue({
+      status: 'success', exitCode: 0, output: '', model: 'model', tokenCounts: undefined, costUsd: 30, process: undefined,
+    });
+    const second = { ...brief, key: 'issue-2', path: 'src/b.ts' };
+    const { dependencies } = fixture({ tools, found: [brief, second], durationMs: 5000 });
+    const { state } = await runCrew(dependencies);
+    expect(state).toMatchObject({ stopReason: 'Tirion cost limit reached', costUsd: 30, tirionRuns: 1 });
+    expect(await readFile(join(directory, 'runs', NIGHT_ID, 'report.md'), 'utf8')).toContain('estimated Tirion cost: $30.00');
+  });
+
+  it('stops after two sign-in failures in a row instead of using up the queue', async () => {
+    const tools = toolsFixture();
+    vi.mocked(tools.fix).mockResolvedValue({
+      status: 'sign-in-problem', exitCode: 1, output: 'expired token', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined,
+    });
+    const found = ['a', 'b', 'c'].map((key) => ({ ...brief, key }));
+    const { dependencies } = fixture({ tools, found, durationMs: 5000 });
+    const { state } = await runCrew(dependencies);
+    expect(state.stopReason).toContain('could not sign in');
+    expect(state.jobs).toHaveLength(1);
+    expect(tools.fix).toHaveBeenCalledTimes(2);
+  });
+
   it('adds workflow waiting time to the persisted report', async () => {
     const tools = toolsFixture();
     vi.mocked(tools.test)

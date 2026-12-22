@@ -7,6 +7,7 @@ export interface CrewConfig {
     readonly crew: string;
     readonly finalReview: string;
     readonly tirion: string;
+    readonly tirionStrong: string;
   };
   readonly aws: {
     readonly bearerToken: string | undefined;
@@ -43,6 +44,7 @@ export interface CrewConfig {
   };
   readonly limits: {
     readonly maxTirionRuns: number;
+    readonly maxTirionCostUsd: number;
     readonly gateTimeoutMs: number;
     readonly gatePollIntervalMs: number;
   };
@@ -51,6 +53,7 @@ export interface CrewConfig {
 const DEFAULT_MODEL = 'moonshotai.kimi-k2.5';
 const DEFAULT_FINAL_MODEL = 'global.moonshotai.kimi-k3.1';
 const DEFAULT_TIRION_MODEL = 'qwen.qwen3-coder-next';
+const DEFAULT_TIRION_STRONG_MODEL = 'global.moonshotai.kimi-k3.1';
 
 function text(source: Environment, name: string): string | undefined {
   const value = source[name]?.trim();
@@ -119,6 +122,7 @@ export function loadConfig(source: Environment = process.env): CrewConfig {
       crew: text(source, 'CREW_MODEL') ?? DEFAULT_MODEL,
       finalReview: text(source, 'FINAL_MODEL') ?? DEFAULT_FINAL_MODEL,
       tirion: text(source, 'TIRION_MODEL') ?? DEFAULT_TIRION_MODEL,
+      tirionStrong: text(source, 'TIRION_STRONG_MODEL') ?? DEFAULT_TIRION_STRONG_MODEL,
     },
     aws: {
       bearerToken: secret(source, 'AWS_BEARER_TOKEN_BEDROCK'),
@@ -150,11 +154,12 @@ export function loadConfig(source: Environment = process.env): CrewConfig {
       durationMs: positiveInteger(source, 'RUN_DURATION_MS', 6.5 * 60 * 60_000),
       issueRefreshMs: positiveInteger(source, 'ISSUE_REFRESH_MS', 20 * 60_000),
       stateDirectory: path(source, 'STATE_DIRECTORY', '.state'),
-      tirionTimeoutSeconds: positiveInteger(source, 'TIRION_TIMEOUT_SECONDS', 30 * 60),
+      tirionTimeoutSeconds: positiveInteger(source, 'TIRION_TIMEOUT_SECONDS', 10 * 60),
       providerProfile: text(source, 'TIRION_PROVIDER_PROFILE') ?? 'bedrock',
     },
     limits: {
       maxTirionRuns: positiveInteger(source, 'MAX_TIRION_RUNS', 50),
+      maxTirionCostUsd: positiveInteger(source, 'MAX_TIRION_COST_USD', 25),
       gateTimeoutMs: positiveInteger(source, 'GATE_TIMEOUT_MS', 15 * 60_000),
       gatePollIntervalMs: positiveInteger(source, 'GATE_POLL_INTERVAL_MS', 10_000),
     },

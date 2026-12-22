@@ -66,10 +66,18 @@ const DEFAULT_ESLINT: CommandSpec = {
   prefixArgs: [join(eslintPackage, 'bin', 'eslint.js')],
 };
 
+/** Rules SonarQube takes from eslint-plugin-unicorn. On Showdown's source both report the same lines. */
+const UNICORN_RULES: Readonly<Record<string, readonly [string, unknown]>> = {
+  S7767: ['unicorn/prefer-math-trunc', 'error'],
+  S7773: ['unicorn/prefer-number-properties', ['error', { checkInfinity: false, checkNaN: true }]],
+};
+
 function eslintRuleFor(sonarRule: string): string | undefined {
   const match = /^(?:javascript|typescript):(S\d+)$/i.exec(sonarRule);
   if (match === null) return undefined;
   const sonarKey = match[1]!.toUpperCase();
+  const unicornRule = UNICORN_RULES[sonarKey];
+  if (unicornRule !== undefined) return unicornRule[0];
   for (const [name, rule] of Object.entries(plugin.rules ?? {})) {
     const url = rule.meta?.docs?.url;
     if (typeof url === 'string' && url.includes(`/rspec/${sonarKey}`)) {
@@ -207,11 +215,12 @@ export async function confirmRuleChange(options: ConfirmOptions): Promise<Confir
       sourceType: 'module',
       ecmaFeatures: { jsx: true },
     },
-    plugins: ['sonarjs'],
+    plugins: ['sonarjs', 'unicorn'],
     settings: recommended?.settings ?? {},
     rules: {
       ...recommended?.rules,
-      [eslintRule]: 'error',
+      ...(eslintRule.startsWith('sonarjs/') ? { [eslintRule]: 'error' } : {}),
+      ...Object.fromEntries(Object.values(UNICORN_RULES)),
     },
   };
   const temporaryDirectory = await mkdtemp(join(tmpdir(), 'night confirm '));

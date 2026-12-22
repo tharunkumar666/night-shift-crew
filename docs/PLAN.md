@@ -83,7 +83,8 @@ An everyday model does the routine work. A stronger one only makes the final che
 
 - **Tested and rejected:** GLM 5.4 is blocked for this account. On NVIDIA, Kimi K3.1 Pro and MiniMax M3.1 Flash didn't answer in time, GLM 5.3 Flash took 60 seconds, and Nemotron 3 Ultra wasn't found.
 
-- The Fixer and the Reviewer use different models, so one model never approves its own work.
+- Second tries and slow regular expressions (S8786) use Kimi K3.1 (measured Dec 22: on two of them, Qwen3 Coder Next, Kimi K2.5 and GLM 5 fixed none, Kimi K3.1 fixed one).
+- The Fixer and the Reviewer always use different models. On those harder fixes the final check is the same model as the Fixer, so the Reviewer, the tests, the rule check and SonarQube are the independent checks.
 - **Why not Claude or GPT-6:** in the Sydney region this account's limit is 0 for every Claude model newer than 4.6, and GPT-6 isn't in its limits table. Claude 4.6 and older are allowed, but Claude isn't on the list of services the $100 credit covers.
 - The chosen models are billed as Amazon Bedrock, which that credit lists. The account has about $160 of credit in total.
 - Limits: 100 requests a minute for Qwen3 Coder Next and Kimi K2.5, and 1 million tokens a minute for Kimi K3.1.
@@ -106,11 +107,11 @@ Each issue is one job. Each try at it is one Omega workflow, saved to disk after
 8. `final`: the stronger model reads the diff and all the evidence once more
 9. `record`: mark the PR ready, or record why it was dropped
 
-If a step from 3 to 8 rejects the change, the reasons go back to the Fixer for a second and final try. After that the job is dropped and appears in the report.
+If a step from 2 to 8 rejects the change, the reasons go back to the Fixer for a second and final try. After that the job is dropped and appears in the report.
 
 **Proving the fix** `[G3]`
 - On a PR, the gate mainly judges new code, so it can pass while the old issue is still there.
-- The `confirm` step uses `eslint-plugin-sonarjs`, Sonar's own rules. The rule must flag the issue before the change and not after it, and the file must have no new findings.
+- The `confirm` step uses `eslint-plugin-sonarjs`, Sonar's own rules, plus `eslint-plugin-unicorn` for S7767 and S7773, which SonarQube takes from there. The rule must flag the issue before the change and not after it, and the file must have no new findings.
 - Scout only picks issues that this check can reproduce first.
 - The report says "confirmed locally". It says "confirmed by SonarQube" only after you merge and `main` is scanned again.
 - **Tested on this PC, Dec 21:** version 4.2.3 maps all 296 rules to SonarQube rule numbers, and told a fixed sample from an unfixed one. It needs TypeScript 5; version 7 breaks it.
@@ -138,7 +139,7 @@ A paused job keeps its place and doesn't use up a try. Every wait is logged with
 **Spending limits** `[G14]`
 - Set a monthly limit on the provider's website. This is the only hard stop.
 - Set Tirion's own session limit in its `[limits]` settings.
-- The crew has a maximum number of Tirion runs per night, 50 by default, and a time limit for each run.
+- The crew has a maximum number of Tirion runs per night, 50 by default, a maximum estimated Tirion cost, $25 by default, and a 10-minute limit for each run.
 
 **Access tokens** `[G12]`
 - Each program starts with a short list of allowed environment variables. Tirion and the target's tests never receive the SonarQube, GitHub or Omega tokens.

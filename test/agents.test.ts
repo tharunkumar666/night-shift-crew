@@ -58,6 +58,15 @@ describe('Scout issue selection', () => {
   });
 });
 
+describe('Scout order', () => {
+  it('puts slow regular expressions after easier issues', () => {
+    expect(selectScoutIssues([
+      issue('regex', 'javascript:S8786', 'project:src/a.ts'),
+      issue('easy', 'javascript:S7773', 'project:src/b.ts'),
+    ]).map((item) => item.key)).toEqual(['easy', 'regex']);
+  });
+});
+
 describe('review verdicts', () => {
   const reject = '{"verdict":"reject","reasons":["wrong } branch"]}';
   const pass = '{"verdict":"no-objection","reasons":[]}';
