@@ -38,6 +38,14 @@ describe('Scout issue selection', () => {
       issue('todo', 'javascript:S1135', 'project:src/c.ts'),
       issue('regex', 'javascript:S5843', 'project:src/d.ts'),
       issue('unsupported', 'javascript:S999999', 'project:src/e.ts'),
+      issue('dist', 'javascript:S3923', 'project:dist/a.js'),
+      issue('build', 'javascript:S3923', 'project:build/a.js'),
+      issue('coverage', 'javascript:S3923', 'project:coverage/a.js'),
+      issue('modules', 'javascript:S3923', 'project:node_modules/a.js'),
+      issue('test', 'javascript:S3923', 'project:src/a.test.ts'),
+      issue('spec', 'javascript:S3923', 'project:src/a.spec.ts'),
+      issue('docs', 'javascript:S3923', 'project:docs/a.ts'),
+      issue('minified', 'javascript:S3923', 'project:src/a.min.js'),
       issue('valid', 'typescript:S3923', 'project:src/f.ts', 8),
     ]);
 
@@ -92,6 +100,23 @@ describe('Omega crew agents', () => {
     expect(response.content).toBe('{"verdict":"no-objection","reasons":[]}');
     expect(primary.calls).toBe(1);
     expect(backup.calls).toBe(1);
+  });
+
+  it('does not fall back for a sign-in failure', async () => {
+    const failure = new Error('authentication failed');
+    const primary = scriptedModel({ id: 'bedrock:primary', turns: [failure] });
+    const backup = scriptedModel({ id: 'nvidia:backup', turns: ['unexpected'] });
+    const model = new FailoverModel('bedrock:primary', [primary, backup]);
+
+    await expect(model.generate({ messages: [] } as unknown as ModelRequest)).rejects.toBe(failure);
+    expect(backup.calls).toBe(0);
+  });
+
+  it('requires a failover provider and accepts object-form verdicts', () => {
+    expect(() => new FailoverModel('empty', [])).toThrow(/At least one model provider/);
+    expect(parseReviewVerdict({ verdict: 'reject', reasons: ['unsafe'] })).toEqual({
+      verdict: 'reject', reasons: ['unsafe'],
+    });
   });
 
   it('declares the Bedrock models and NVIDIA backup endpoint without making requests', () => {

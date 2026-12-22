@@ -59,6 +59,16 @@ function sonarNumber(issue: SonarIssue): number {
   return typeof line === 'number' && Number.isInteger(line) && line > 0 ? line : 1;
 }
 
+function excludedScoutPath(path: string): boolean {
+  const normalized = path.replaceAll('\\', '/').toLowerCase();
+  if (normalized.endsWith('.min.js')) return true;
+  const segments = normalized.split('/');
+  const directories = new Set(['dist', 'build', 'coverage', 'node_modules', 'docs', 'test', 'tests', 'spec', 'specs', '__tests__']);
+  if (segments.slice(0, -1).some((segment) => directories.has(segment))) return true;
+  const filename = segments.at(-1) ?? '';
+  return /(?:^|[._-])(?:test|spec)(?:[._-]|$)/.test(filename);
+}
+
 export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
   const files = new Set<string>();
   const selected: ScoutIssue[] = [];
@@ -69,6 +79,7 @@ export function selectScoutIssues(issues: readonly SonarIssue[]): ScoutIssue[] {
     const path = separator === -1 ? component : component.slice(separator + 1);
     if (
       files.has(path) ||
+      excludedScoutPath(path) ||
       SKIPPED_RULES.has(sonarKey) ||
       !supportsSonarRule(issue.rule)
     ) {

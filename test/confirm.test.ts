@@ -111,6 +111,15 @@ describe('confirmRuleChange', () => {
     expect(result.newFindings.length).toBeGreaterThan(0);
   }, 90_000);
 
+  it('uses supplied base contents instead of reading the working-folder before file', async () => {
+    await writeFile(beforeFile, 'this file must not be read: export const broken = ;\n');
+    await writeFile(afterFile, fixed);
+
+    const result = await confirmRuleChange({ ...options(), beforeContents: flagged });
+
+    expect(result.status).toBe('confirmed');
+  }, 90_000);
+
   it.each(['javascript:S999999', 'python:S3923'])('returns cannot check for unsupported rule %s', async (rule) => {
     await files(flagged, fixed);
     const result = await confirmRuleChange({ ...options(), rule });

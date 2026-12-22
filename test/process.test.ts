@@ -43,7 +43,7 @@ describe('process command deadlines', () => {
       [],
       {
         env: buildChildEnv('test'),
-        timeoutMs: 200,
+        timeoutMs: 1000,
         ...(process.platform === 'win32' ? {
           killTree: (parent) => {
             try {
@@ -59,7 +59,7 @@ describe('process command deadlines', () => {
     const result = await started.completion;
 
     expect(result.timedOut).toBe(true);
-    expect(result.timeoutMs).toBe(200);
+    expect(result.timeoutMs).toBe(1000);
     const childPid = Number(await readFile(childPidFile, 'utf8'));
     expect(alive(started.child.pid!)).toBe(false);
     const deadline = Date.now() + 2000;

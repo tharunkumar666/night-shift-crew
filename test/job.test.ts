@@ -48,6 +48,11 @@ function fixture(
     prepare: vi.fn().mockResolvedValue({ worktree: join(directory, 'work tree'), branch: 'night/javascript-S3923', baseBranch: 'master' }),
     fix: vi.fn().mockResolvedValue({ status: 'success', exitCode: 0, output: '', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined }),
     commit: vi.fn().mockResolvedValue({ commitSha: 'sha-one', createdCommit: true, changedFiles: ['src/a.ts'] }),
+    diff: vi.fn().mockResolvedValue({
+      files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: 'diff --git a/src/a.ts b/src/a.ts\n-old line\n+new line' }],
+      changedLines: 2,
+    }),
+    showBase: vi.fn().mockResolvedValue('line one\nline two\noriginal issue\nline four\nline five'),
     test: vi.fn().mockResolvedValue({ exitCode: 0, output: '' }),
     confirm: vi.fn().mockResolvedValue({ status: 'confirmed', reason: undefined, beforeFindings: [], afterFindings: [], newFindings: [] }),
     publish: vi.fn().mockResolvedValue({ commitSha: 'sha-one', createdCommit: false, changedFiles: ['src/a.ts'], pullRequest }),
@@ -98,6 +103,10 @@ describe('Omega job workflow', () => {
     expect(log).toContain('Scout');
     expect(log).toContain('Verifier');
     expect(JSON.stringify(reviewModel.requests)).toContain('issue-1:try-1:review');
+    expect(JSON.stringify(reviewModel.requests)).toContain('diff --git a/src/a.ts');
+    expect(JSON.stringify(reviewModel.requests)).toContain('Duplicate branches');
+    expect(JSON.stringify(finalModel.requests)).toContain('diff --git a/src/a.ts');
+    expect(JSON.stringify(finalModel.requests)).toContain('Duplicate branches');
     expect(JSON.stringify(finalModel.requests)).toContain('issue-1:try-1:final');
   });
 
@@ -157,6 +166,149 @@ describe('Omega job workflow', () => {
     expect(tools.test).toHaveBeenCalledTimes(2);
     expect(tools.prepare).toHaveBeenCalledTimes(1);
     expect(await options.store.loadCheckpoint('issue-1:try-2')).toBeUndefined();
+  });
+
+  it('uses only structured issue data and a code snippet in the Tirion prompt', async () => {
+    let prompt = '';
+    const { options } = fixture({
+      fix: vi.fn().mockImplementation((input: { prompt: string }) => {
+        prompt = input.prompt;
+        return Promise.resolve({ status: 'success', exitCode: 0, output: '', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined });
+      }),
+    });
+    await runJob(brief, options);
+
+    expect(prompt).not.toContain(brief.brief);
+    expect(JSON.parse(prompt)).toMatchObject({
+      file: 'src/a.ts',
+      line: 3,
+      ruleKey: 'javascript:S3923',
+      ruleMessage: 'Duplicate branches',
+      codeSnippet: 'line one\nline two\noriginal issue\nline four\nline five',
+    });
+  });
+
+  it('reads the before snapshot with git show and passes its contents to confirm', async () => {
+    const { options, tools } = fixture();
+    await runJob(brief, options);
+
+    expect(tools.showBase).toHaveBeenCalledWith(options.repo, 'src/a.ts');
+    expect(tools.confirm).toHaveBeenCalledWith(
+      'javascript:S3923',
+      `${options.repo.sourceRepo}/src/a.ts`,
+      expect.stringContaining('src/a.ts'),
+      3,
+      'line one\nline two\noriginal issue\nline four\nline five',
+    );
+  });
+
+  it.each([
+    ['usage-limit', 1, 300_000],
+    ['connection-lost', 75, 60_000],
+  ] as const)('waits and retries Tirion %s on the same try', async (status, exitCode, delayMs) => {
+    const success = { status: 'success', exitCode: 0, output: '', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined };
+    const { options, tools } = fixture({
+      fix: vi.fn()
+        .mockResolvedValueOnce({ status, exitCode, output: '', model: 'model', tokenCounts: undefined, costUsd: undefined, process: undefined })
+        .mockResolvedValueOnce(success),
+    });
+
+    const result = await runJobTry(brief, 1, [], options);
+
+    expect(result.status).toBe('ready');
+    expect(tools.fix).toHaveBeenCalledTimes(2);
+    expect(tools.prepare).toHaveBeenCalledTimes(1);
+    expect(options.sleep).toHaveBeenCalledWith(delayMs);
+  });
+
+  it('marks a job deferred after the configured total waiting budget', async () => {
+    const { options, tools } = fixture({
+      test: vi.fn().mockRejectedValue(new Error('503 outage')),
+    });
+    const result = await runJobTry(brief, 1, [], { ...options, maxTotalWaitMs: 120_000 });
+
+    expect(result).toMatchObject({ status: 'deferred', rejectedBy: 'test' });
+    expect(options.sleep).toHaveBeenCalledTimes(1);
+    expect(options.sleep).toHaveBeenCalledWith(60_000);
+    expect(tools.ready).not.toHaveBeenCalled();
+    expect(await options.store.loadCheckpoint('issue-1:try-2')).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: 'multiple files',
+      diff: { files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: 'a' }, { path: 'src/b.ts', status: 'M', added: 1, deleted: 0, unified: 'b' }], changedLines: 2 },
+      reason: 'at most 1 file',
+    },
+    {
+      name: 'too many lines',
+      diff: { files: [{ path: 'src/a.ts', status: 'M', added: 30, deleted: 20, unified: 'a' }], changedLines: 50 },
+      reason: 'at most 40 changed lines',
+    },
+    {
+      name: 'new file',
+      diff: { files: [{ path: 'src/new.ts', status: 'A', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'new file is not allowed',
+    },
+    {
+      name: 'deleted file',
+      diff: { files: [{ path: 'src/old.ts', status: 'D', added: 0, deleted: 1, unified: 'a' }], changedLines: 1 },
+      reason: 'deleted file is not allowed',
+    },
+    {
+      name: 'manifest',
+      diff: { files: [{ path: 'package.json', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'protected file is not allowed',
+    },
+    {
+      name: 'lock file',
+      diff: { files: [{ path: 'package-lock.json', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'protected file is not allowed',
+    },
+    {
+      name: 'CI file',
+      diff: { files: [{ path: '.github/workflows/ci.yml', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'protected file is not allowed',
+    },
+    {
+      name: 'environment file',
+      diff: { files: [{ path: '.env', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'protected file is not allowed',
+    },
+  ])('rejects only this job for a diff safety violation: $name', async ({ diff, reason }) => {
+    const { options, tools, reviewModel } = fixture({ diff: vi.fn().mockResolvedValue(diff) });
+    const result = await runJob(brief, options);
+
+    expect(result.status).toBe('dropped');
+    expect(result.reasons.join('; ')).toContain(reason);
+    expect(reviewModel.calls).toBe(0);
+    expect(tools.test).not.toHaveBeenCalled();
+    expect(tools.publish).not.toHaveBeenCalled();
+    expect((await options.store.loadFinishedJob('issue-1'))?.result).toMatchObject({ status: 'dropped' });
+  });
+
+  it('returns a finished workflow result without running any tools twice', async () => {
+    const { options, tools } = fixture();
+    expect((await runJobTry(brief, 1, [], options)).status).toBe('ready');
+    expect((await runJobTry(brief, 1, [], options)).status).toBe('ready');
+
+    expect(tools.prepare).toHaveBeenCalledTimes(1);
+    expect(tools.fix).toHaveBeenCalledTimes(1);
+    expect(tools.ready).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands a nontransient test failure to the second try', async () => {
+    const { options, tools } = fixture({
+      test: vi.fn()
+        .mockRejectedValueOnce(new Error('syntax failure'))
+        .mockResolvedValueOnce({ exitCode: 0, output: '' }),
+    });
+    const result = await runJob(brief, options);
+
+    expect(result.status).toBe('ready');
+    expect(tools.prepare).toHaveBeenCalledTimes(2);
+    expect(tools.test).toHaveBeenCalledTimes(2);
+    expect(await readFile(join(directory, 'night.log'), 'utf8')).toContain('syntax failure');
   });
 
   it('keeps the PR as a draft when the final model cannot run', async () => {

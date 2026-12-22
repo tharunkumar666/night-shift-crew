@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { buildChildEnv } from './child-env.js';
 import type { Environment } from './config.js';
 import { combinedOutput, runCommand, type CommandSpec } from './process.js';
@@ -32,6 +32,7 @@ export interface ConfirmationResult {
 export interface ConfirmOptions {
   readonly rule: string;
   readonly beforeFile: string;
+  readonly beforeContents?: string;
   readonly afterFile: string;
   readonly issueLine: number;
   readonly environment?: Environment;
@@ -217,12 +218,20 @@ export async function confirmRuleChange(options: ConfirmOptions): Promise<Confir
   try {
     await writeFile(configPath, JSON.stringify(config));
     const [beforeText, afterText] = await Promise.all([
-      readFile(options.beforeFile, 'utf8'),
+      options.beforeContents === undefined
+        ? readFile(options.beforeFile, 'utf8')
+        : Promise.resolve(options.beforeContents),
       readFile(options.afterFile, 'utf8'),
     ]);
+    const beforeLintFile = options.beforeContents === undefined
+      ? options.beforeFile
+      : join(temporaryDirectory, `before${extname(options.beforeFile)}`);
+    if (options.beforeContents !== undefined) {
+      await writeFile(beforeLintFile, options.beforeContents);
+    }
     const lineMap = unchangedLineMap(beforeText, afterText);
     const afterToBefore = new Map([...lineMap].map(([beforeLine, afterLine]) => [afterLine, beforeLine]));
-    const before = await lintFile(options.beforeFile, configPath, options);
+    const before = await lintFile(beforeLintFile, configPath, options);
     const after = await lintFile(options.afterFile, configPath, options);
     const beforeTarget = before.filter((finding) => finding.ruleId === eslintRule);
     const afterTarget = after.filter((finding) => finding.ruleId === eslintRule);

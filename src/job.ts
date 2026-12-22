@@ -33,14 +33,16 @@ import {
 import type { CommitGateResult, SonarClient } from './sonar.js';
 import { Store } from './store.js';
 import { runTirion, type TirionRunOptions, type TirionRunResult } from './tirion.js';
-import { WaitingPolicy, type Sleep, type WaitReason } from './waiting.js';
+import { WaitingPolicy, retryDelayMs, type Sleep, type WaitReason } from './waiting.js';
 
 export interface JobTools {
   prepare(options: RepoOptions): Promise<PreparedWorktree>;
   fix(options: TirionRunOptions): Promise<TirionRunResult>;
   commit(options: RepoOptions): Promise<CommitResult>;
+  diff(options: RepoOptions, worktree: string): Promise<DiffEvidence>;
+  showBase(options: RepoOptions, path: string): Promise<string>;
   test(worktree: string): Promise<{ exitCode: number | null; output: string }>;
-  confirm(rule: string, beforeFile: string, afterFile: string, issueLine: number): Promise<ConfirmationResult>;
+  confirm(rule: string, beforeFile: string, afterFile: string, issueLine: number, beforeContents: string): Promise<ConfirmationResult>;
   publish(options: RepoOptions): Promise<PublishResult>;
   gate(projectKey: string, commit: string, pullRequest: string): Promise<CommitGateResult>;
   ready(options: RepoOptions, pullRequestNumber: number): Promise<void>;
@@ -59,9 +61,10 @@ export interface JobOptions {
   readonly tools?: Partial<JobTools>;
   readonly waiting?: WaitingPolicy;
   readonly sleep?: Sleep;
+  readonly maxTotalWaitMs?: number;
 }
 
-export type JobStatus = 'ready' | 'dropped' | 'final-check-not-done' | 'retry';
+export type JobStatus = 'ready' | 'dropped' | 'final-check-not-done' | 'retry' | 'deferred';
 
 export interface JobResult {
   readonly status: JobStatus;
@@ -69,6 +72,19 @@ export interface JobResult {
   readonly rejectedBy: string | undefined;
   readonly pullRequest: PublishResult['pullRequest'] | undefined;
   readonly commitSha: string | undefined;
+}
+
+export interface DiffFile extends JsonObject {
+  readonly path: string;
+  readonly status: string;
+  readonly added: number;
+  readonly deleted: number;
+  readonly unified: string;
+}
+
+export interface DiffEvidence {
+  readonly files: DiffFile[];
+  readonly changedLines: number;
 }
 
 interface StepOutcome extends JsonObject {
@@ -83,6 +99,62 @@ interface TryState {
   pullRequest: PublishResult['pullRequest'] | undefined;
   lastStep: string;
   outcome: StepOutcome | undefined;
+  baseBranch: string;
+  diff: DiffFile[] | undefined;
+}
+
+async function gitText(options: RepoOptions, cwd: string, args: readonly string[]): Promise<string> {
+  const result = await runCommand({ executable: 'git' }, [
+    '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-C', cwd, ...args,
+  ], {
+    env: {
+      ...buildChildEnv('test', options.environment),
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'never',
+      GH_PROMPT_DISABLED: '1',
+    },
+    timeoutMs: 120_000,
+  });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new Error(`git ${args.join(' ')} failed: ${result.stdout}${result.stderr}`);
+  }
+  return result.stdout;
+}
+
+async function diffEvidence(options: RepoOptions, worktree: string): Promise<DiffEvidence> {
+  const base = options.baseBranch ?? 'master';
+  const statuses = await gitText(options, worktree, ['diff', '--name-status', '-z', `${base}..HEAD`]);
+  const numstats = await gitText(options, worktree, ['diff', '--numstat', '-z', `${base}..HEAD`]);
+  const counts = new Map<string, { added: number; deleted: number }>();
+  for (const entry of numstats.split('\0').filter(Boolean)) {
+    const [added, deleted, path] = entry.split('\t');
+    if (path !== undefined) {
+      counts.set(path, {
+        added: added === '-' ? 0 : Number(added),
+        deleted: deleted === '-' ? 0 : Number(deleted),
+      });
+    }
+  }
+  const files: DiffFile[] = [];
+  for (const entry of statuses.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    if (tab === -1) continue;
+    const status = entry.slice(0, tab);
+    const path = entry.slice(tab + 1);
+    const count = counts.get(path) ?? { added: 0, deleted: 0 };
+    files.push({
+      path,
+      status,
+      ...count,
+      unified: await gitText(options, worktree, [
+        'diff', '--unified=3', '--no-color', '--no-ext-diff', `${base}..HEAD`, '--', path,
+      ]),
+    });
+  }
+  return {
+    files,
+    changedLines: files.reduce((total, file) => total + file.added + file.deleted, 0),
+  };
 }
 
 function defaultTools(options: JobOptions): JobTools {
@@ -90,6 +162,10 @@ function defaultTools(options: JobOptions): JobTools {
     prepare: prepareWorktree,
     fix: runTirion,
     commit: commitChanges,
+    diff: diffEvidence,
+    showBase: async (repo, path) => await gitText(repo, repo.sourceRepo, [
+      'show', `${repo.baseBranch ?? 'master'}:${path}`,
+    ]),
     test: async (worktree) => {
       const result = await runCommand(defaultNpmProgram(), ['test'], {
         cwd: worktree,
@@ -98,9 +174,10 @@ function defaultTools(options: JobOptions): JobTools {
       });
       return { exitCode: result.exitCode, output: `${result.stdout}${result.stderr}` };
     },
-    confirm: async (rule, beforeFile, afterFile, issueLine) => await confirmRuleChange({
+    confirm: async (rule, beforeFile, afterFile, issueLine, beforeContents) => await confirmRuleChange({
       rule,
       beforeFile,
+      beforeContents,
       afterFile,
       issueLine,
       ...(options.repo.environment === undefined ? {} : { environment: options.repo.environment }),
@@ -127,6 +204,36 @@ function rejected(step: string, reasons: readonly string[]): StepOutcome {
   return { step, accepted: false, reasons: [...reasons] };
 }
 
+function codeSnippet(contents: string, line: number): string {
+  const lines = contents.split(/\r?\n/);
+  const start = Math.max(0, line - 3);
+  const end = Math.min(lines.length, line + 2);
+  return lines.slice(start, end).join('\n');
+}
+
+function diffSafetyReasons(diff: DiffEvidence): string[] {
+  const reasons: string[] = [];
+  if (diff.files.length > 1) reasons.push('at most 1 file may change');
+  if (diff.changedLines > 40) reasons.push('at most 40 changed lines are allowed');
+  for (const file of diff.files) {
+    if (file.status === 'A') reasons.push(`new file is not allowed: ${file.path}`);
+    if (file.status === 'D') reasons.push(`deleted file is not allowed: ${file.path}`);
+    const lower = file.path.toLowerCase();
+    const basename = lower.split('/').at(-1) ?? lower;
+    if (
+      basename === 'package.json' ||
+      ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml'].includes(basename) ||
+      lower.startsWith('.github/') ||
+      basename === '.gitlab-ci.yml' ||
+      basename === '.env' ||
+      basename.startsWith('.env.')
+    ) {
+      reasons.push(`protected file is not allowed: ${file.path}`);
+    }
+  }
+  return reasons;
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
@@ -135,7 +242,7 @@ function errorText(error: unknown): string {
 
 function transientReason(error: unknown): WaitReason | undefined {
   const text = errorText(error);
-  if (/429|usage limit|rate limit|quota|insufficient credit/i.test(text)) return 'usage-limit';
+  if (/429|usage[- ]limit|rate[- ]limit|quota|insufficient credit/i.test(text)) return 'usage-limit';
   if (/5\d\d|network|outage|timeout|timed out|ECONN|connection/i.test(text)) return 'outage';
   return undefined;
 }
@@ -162,7 +269,7 @@ export async function runJob(brief: ScoutBrief, options: JobOptions): Promise<Jo
 function restoreState(state: TryState, checkpoint: AgentWorkflowCheckpoint): void {
   const nodes = checkpoint.state['nodes'] as Record<string, { content?: unknown }>;
   const prepare = nodes['prepare']?.content as { worktree?: string } | undefined;
-  const fix = nodes['fix']?.content as { commitSha?: string } | undefined;
+  const fix = nodes['fix']?.content as { commitSha?: string; diff?: DiffFile[] } | undefined;
   const publish = nodes['publish']?.content as {
     commitSha?: string;
     pullRequest?: PublishResult['pullRequest'];
@@ -170,6 +277,7 @@ function restoreState(state: TryState, checkpoint: AgentWorkflowCheckpoint): voi
   state.worktree = prepare?.worktree ?? state.worktree;
   state.commitSha = publish?.commitSha ?? fix?.commitSha ?? state.commitSha;
   state.pullRequest = publish?.pullRequest ?? state.pullRequest;
+  state.diff = fix?.diff ?? state.diff;
   for (const step of ['gate', 'publish', 'confirm', 'test', 'fix', 'prepare']) {
     const outcome = nodes[step]?.content as StepOutcome | undefined;
     if (outcome?.step === step) {
@@ -178,6 +286,9 @@ function restoreState(state: TryState, checkpoint: AgentWorkflowCheckpoint): voi
       break;
     }
   }
+  const failedStep = (checkpoint.state['steps'] as { nodeId: string; status: string }[])
+    .find((step) => step.status === 'failed');
+  if (failedStep !== undefined) state.lastStep = failedStep.nodeId;
 }
 
 export async function runJobTry(
@@ -193,13 +304,22 @@ export async function runJobTry(
     pullRequest: undefined,
     lastStep: 'prepare',
     outcome: undefined,
+    baseBranch: options.repo.baseBranch ?? 'master',
+    diff: undefined,
   };
+  const beforeContents = await tools(options).showBase(options.repo, brief.path);
   const input = {
     tryId: runId,
-    brief: brief.brief,
+    issue: {
+      file: brief.path,
+      line: brief.line,
+      ruleKey: brief.rule,
+      ruleMessage: brief.message,
+      codeSnippet: codeSnippet(beforeContents, brief.line),
+    },
     rejectionReasons: [...rejectionReasons],
   };
-  const { workflow, toolRegistry } = jobWorkflow(brief, tryNumber, rejectionReasons, options, state);
+  const { workflow, toolRegistry } = jobWorkflow(brief, tryNumber, rejectionReasons, beforeContents, options, state);
   const runtime = new OmegaRuntime({ tools: toolRegistry, providers: options.agents.providers });
   const onEvent = async (event: AgentWorkflowStreamEvent): Promise<void> => {
     if (event.kind === 'workflow.checkpointed') {
@@ -211,6 +331,10 @@ export async function runJobTry(
     agents: Object.values(options.agents.specs),
     onEvent,
   });
+
+  const waiting = options.waiting ?? new WaitingPolicy();
+  let totalWaitMs = 0;
+  const maxTotalWaitMs = options.maxTotalWaitMs ?? 45 * 60_000;
 
   while (true) {
     const saved = await options.store.loadCheckpoint<AgentWorkflowCheckpoint>(runId);
@@ -233,6 +357,9 @@ export async function runJobTry(
       return run.output as unknown as JobResult;
     }
 
+    const failedStep = run.steps.find((step) => step.status === 'failed');
+    if (failedStep !== undefined) state.lastStep = failedStep.nodeId;
+
     if (run.steps.some((step) => step.nodeId === 'final') && isFinalUnavailable(state, run.output)) {
       return {
         status: 'final-check-not-done',
@@ -244,17 +371,28 @@ export async function runJobTry(
     }
     const reason = transientReason(run.output);
     if (reason !== undefined) {
-      await (options.waiting ?? new WaitingPolicy()).wait(reason, {
+      const delayMs = retryDelayMs(reason, waiting.waitCount(runId));
+      if (totalWaitMs + delayMs > maxTotalWaitMs) {
+        return {
+          status: 'deferred',
+          reasons: [`deferred after ${totalWaitMs} ms of waiting`],
+          rejectedBy: state.lastStep,
+          pullRequest: state.pullRequest,
+          commitSha: state.commitSha,
+        };
+      }
+      const decision = await waiting.wait(reason, {
         scope: runId,
         ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
-        onWait: (decision) => {
+        onWait: (wait) => {
           options.logger.warn('waiting before resuming workflow', {
             runId,
-            reason: decision.reason,
-            delayMs: decision.delayMs,
+            reason: wait.reason,
+            delayMs: wait.delayMs,
           });
         },
       });
+      totalWaitMs += decision.delayMs;
       continue;
     }
     const rejectedBy = state.lastStep;
@@ -283,6 +421,7 @@ function jobWorkflow(
   brief: ScoutBrief,
   tryNumber: 1 | 2,
   rejectionReasons: readonly string[],
+  beforeContents: string,
   options: JobOptions,
   state: TryState,
 ) {
@@ -301,7 +440,12 @@ function jobWorkflow(
     execute: async () => {
       const prepared = await dependencies.prepare(options.repo);
       state.worktree = prepared.worktree;
-      return { ...save('prepare', accepted('prepare')), worktree: prepared.worktree };
+      state.baseBranch = prepared.baseBranch;
+      return {
+        ...save('prepare', accepted('prepare')),
+        worktree: prepared.worktree,
+        baseBranch: prepared.baseBranch,
+      };
     },
   });
   const fix = tool({
@@ -310,16 +454,37 @@ function jobWorkflow(
     inputSchema: { idempotencyKey: 'string' },
     execute: async () => {
       if (state.worktree === undefined) throw new Error('prepare did not provide a worktree.');
-      const prompt = `${brief.brief}\n${rejectionReasons.join('\n')}`;
+      const prompt = JSON.stringify({
+        file: brief.path,
+        line: brief.line,
+        ruleKey: brief.rule,
+        ruleMessage: brief.message,
+        codeSnippet: codeSnippet(beforeContents, brief.line),
+        previousRejectionReasons: [...rejectionReasons],
+      });
       const result = await dependencies.fix({
         ...options.tirion,
         worktree: state.worktree,
         prompt,
       });
+      if (result.status === 'usage-limit' || result.status === 'connection-lost' || result.exitCode === 75) {
+        throw new Error(`Tirion ${result.status}`);
+      }
       if (result.status !== 'success') return save('fix', rejected('fix', [result.status]));
       const committed = await dependencies.commit(options.repo);
       state.commitSha = committed.commitSha;
-      return { ...save('fix', accepted('fix')), changedFiles: [...committed.changedFiles], commitSha: committed.commitSha };
+      const diff = await dependencies.diff(options.repo, state.worktree);
+      state.diff = diff.files;
+      const safetyReasons = diffSafetyReasons(diff);
+      if (safetyReasons.length > 0) {
+        return { ...save('fix', rejected('fix', safetyReasons)), diff: diff.files };
+      }
+      return {
+        ...save('fix', accepted('fix')),
+        changedFiles: [...committed.changedFiles],
+        commitSha: committed.commitSha,
+        diff: diff.files,
+      };
     },
   });
   const test = tool({
@@ -345,6 +510,7 @@ function jobWorkflow(
         `${options.repo.sourceRepo}/${brief.path}`,
         `${state.worktree}/${brief.path}`,
         brief.line,
+        beforeContents,
       );
       return result.status === 'confirmed'
         ? save('confirm', accepted('confirm'))
@@ -460,7 +626,7 @@ function jobWorkflow(
       toolStep('test', test, { arguments: key('test') }),
       toolStep('confirm', confirm, { arguments: key('confirm') }),
       agentStep('review', options.agents.specs.reviewer, {
-        input: 'Review the changed files and evidence for {{input.tryId}}: {{nodes.fix.content.changedFiles}}. Idempotency key: {{input.tryId}}:review. Return only the required JSON verdict.',
+        input: 'Issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}. Review the real per-file unified diff: {{nodes.fix.content.diff}}. Idempotency key: {{input.tryId}}:review. Return only the required JSON verdict.',
       }),
       toolStep('publish', publish, {
         arguments: {
@@ -470,7 +636,7 @@ function jobWorkflow(
       }),
       toolStep('gate', gate, { arguments: key('gate') }),
       agentStep('final', options.agents.specs.final, {
-        input: 'Final check for {{input.tryId}}. Tests and local confirmation passed and SonarQube passed {{nodes.publish.content.commitSha}}. Idempotency key: {{input.tryId}}:final. Return only the required JSON verdict.',
+        input: 'Final check for {{input.tryId}} on issue {{input.issue.ruleKey}}: {{input.issue.ruleMessage}}. Tests, local confirmation and SonarQube passed. Real per-file unified diff: {{nodes.fix.content.diff}}. Idempotency key: {{input.tryId}}:final. Return only the required JSON verdict.',
       }),
       toolStep('record', record, {
         arguments: {
