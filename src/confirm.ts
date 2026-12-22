@@ -78,6 +78,10 @@ function eslintRuleFor(sonarRule: string): string | undefined {
   return undefined;
 }
 
+export function supportsSonarRule(rule: string): boolean {
+  return eslintRuleFor(rule) !== undefined;
+}
+
 function findingsFrom(stdout: string): RuleFinding[] {
   const reports: unknown = JSON.parse(stdout);
   if (!Array.isArray(reports)) throw new Error('ESLint returned an invalid report.');

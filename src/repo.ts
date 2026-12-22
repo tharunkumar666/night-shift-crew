@@ -236,6 +236,14 @@ async function existingPullRequest(options: RepoOptions): Promise<PullRequest | 
   return { number: value.number, url: value.url, isDraft: value.isDraft === true };
 }
 
+export async function markPullRequestReady(options: RepoOptions, pullRequestNumber: number): Promise<void> {
+  const fork = configuredFork(options);
+  const { baseBranch } = paths(options);
+  await ghChecked(options, [
+    'pr', 'ready', String(pullRequestNumber), '--repo', fork, '--base', baseBranch,
+  ]);
+}
+
 export async function openDraftPullRequest(options: RepoOptions): Promise<PullRequest> {
   const existing = await existingPullRequest(options);
   if (existing !== undefined) return existing;

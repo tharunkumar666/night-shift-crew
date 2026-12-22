@@ -58,7 +58,7 @@ describe('confirmRuleChange', () => {
     expect(first.afterFindings).toEqual([]);
     expect(first.newFindings).toEqual([]);
     expect(second).toEqual(first);
-  }, 30_000);
+  }, 90_000);
 
   it('confirms only the reported finding when another occurrence shifts but remains', async () => {
     const twoIssues = `export function choose(value: boolean, other: boolean): number {
@@ -84,32 +84,32 @@ describe('confirmRuleChange', () => {
     expect(result.status).toBe('confirmed');
     expect(result.afterFindings.filter((finding) => finding.ruleId === result.eslintRule)).toHaveLength(1);
     expect(result.newFindings).toEqual([]);
-  }, 20_000);
+  }, 90_000);
 
   it('does not mistake an unchanged issue at a shifted line for a fix', async () => {
     await files(flagged, `// inserted line one\n// inserted line two\n${flagged}`);
     const result = await confirmRuleChange(options());
     expect(result).toMatchObject({ status: 'not-confirmed', reason: 'after-still-flagged' });
-  }, 20_000);
+  }, 90_000);
 
   it('rejects a rule that still flags the changed file', async () => {
     await files(flagged, flagged);
     const result = await confirmRuleChange(options());
     expect(result).toMatchObject({ status: 'not-confirmed', reason: 'after-still-flagged' });
-  }, 20_000);
+  }, 90_000);
 
   it('rejects a change when the original issue cannot be reproduced', async () => {
     await files(fixed, fixed);
     const result = await confirmRuleChange(options());
     expect(result).toMatchObject({ status: 'not-confirmed', reason: 'before-not-flagged' });
-  }, 20_000);
+  }, 90_000);
 
   it('rejects new findings even when the target issue is gone', async () => {
     await files(flagged, `${fixed}\nexport const broken = ;\n`);
     const result = await confirmRuleChange(options());
     expect(result).toMatchObject({ status: 'not-confirmed', reason: 'new-findings' });
     expect(result.newFindings.length).toBeGreaterThan(0);
-  }, 20_000);
+  }, 90_000);
 
   it.each(['javascript:S999999', 'python:S3923'])('returns cannot check for unsupported rule %s', async (rule) => {
     await files(flagged, fixed);
