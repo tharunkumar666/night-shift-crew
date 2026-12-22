@@ -300,6 +300,26 @@ describe('Omega job workflow', () => {
       diff: { files: [{ path: '.env', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
       reason: 'protected file is not allowed',
     },
+    {
+      name: 'test file',
+      diff: { files: [{ path: 'test/unit/a.js', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'tests, docs and built files',
+    },
+    {
+      name: 'SonarQube settings',
+      diff: { files: [{ path: '.sonarcloud.properties', status: 'M', added: 1, deleted: 0, unified: 'a' }], changedLines: 1 },
+      reason: 'protected file is not allowed',
+    },
+    {
+      name: 'NOSONAR',
+      diff: { files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: '+call(); // NOSONAR' }], changedLines: 1 },
+      reason: 'hiding an issue with a comment',
+    },
+    {
+      name: 'ESLint disable',
+      diff: { files: [{ path: 'src/a.ts', status: 'M', added: 1, deleted: 0, unified: '+/* eslint-disable */' }], changedLines: 1 },
+      reason: 'hiding an issue with a comment',
+    },
   ])('rejects only this job for a diff safety violation: $name', async ({ diff, reason }) => {
     const { options, tools, reviewModel } = fixture({ diff: vi.fn().mockResolvedValue(diff) });
     const result = await runJob(brief, options);

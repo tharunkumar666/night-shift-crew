@@ -59,7 +59,7 @@ function sonarNumber(issue: SonarIssue): number {
   return typeof line === 'number' && Number.isInteger(line) && line > 0 ? line : 1;
 }
 
-function excludedScoutPath(path: string): boolean {
+export function excludedScoutPath(path: string): boolean {
   const normalized = path.replaceAll('\\', '/').toLowerCase();
   if (normalized.endsWith('.min.js')) return true;
   const segments = normalized.split('/');

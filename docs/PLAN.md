@@ -118,7 +118,7 @@ If a step from 3 to 8 rejects the change, the reasons go back to the Fixer for a
 **Matching the right result** `[G9]`: the `gate` step saves the commit it pushed and ignores any SonarQube result for a different commit. No result after 15 minutes counts as "no answer", never as a pass.
 
 **Safety limits**
-- Only one job runs at a time, and only one issue per file per night, to avoid conflicting PRs.
+- Only one job runs at a time, with at most 4 issues per file, at least 15 lines apart, to avoid conflicting PRs.
 - A diff that touches tests or SonarQube settings, or adds `NOSONAR` or an ESLint disable comment, is rejected.
 - Nothing merges automatically.
 

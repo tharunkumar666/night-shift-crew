@@ -14,7 +14,7 @@ import {
   type AgentWorkflowStreamEvent,
   type JsonObject,
 } from '@future-agi/omega-core';
-import { CrewAgents, parseReviewVerdict, recordHandoff, type ScoutBrief } from './agents.js';
+import { excludedScoutPath, CrewAgents, parseReviewVerdict, recordHandoff, type ScoutBrief } from './agents.js';
 import { buildChildEnv } from './child-env.js';
 import { confirmRuleChange, type ConfirmationResult } from './confirm.js';
 import { RunLogger } from './log.js';
@@ -235,6 +235,10 @@ function diffSafetyReasons(diff: DiffEvidence): string[] {
   for (const file of diff.files) {
     if (file.status === 'A') reasons.push(`new file is not allowed: ${file.path}`);
     if (file.status === 'D') reasons.push(`deleted file is not allowed: ${file.path}`);
+    if (excludedScoutPath(file.path)) reasons.push(`tests, docs and built files are not allowed: ${file.path}`);
+    const hidesIssue = file.unified.split('\n').some((line) =>
+      line.startsWith('+') && /NOSONAR|eslint-disable|@ts-(?:ignore|nocheck|expect-error)/i.test(line));
+    if (hidesIssue) reasons.push(`hiding an issue with a comment is not allowed: ${file.path}`);
     const lower = file.path.toLowerCase();
     const basename = lower.split('/').at(-1) ?? lower;
     if (
@@ -242,6 +246,8 @@ function diffSafetyReasons(diff: DiffEvidence): string[] {
       ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml'].includes(basename) ||
       lower.startsWith('.github/') ||
       basename === '.gitlab-ci.yml' ||
+      basename === 'sonar-project.properties' ||
+      basename === '.sonarcloud.properties' ||
       basename === '.env' ||
       basename.startsWith('.env.')
     ) {
