@@ -7,7 +7,7 @@ The crew runs on **your own** AWS account and key. No key is included in this re
 1. In the Amazon Bedrock console, create an API key in the region you want to use.
 2. Put it in `.env` as `AWS_BEARER_TOKEN_BEDROCK`, and set `AWS_REGION`. Never commit `.env`.
 
-**Keys can expire.** The key we used was created on December 22, 2026 and lasts about 7 days, so it stops working around December 29. If the crew worked before and Bedrock starts refusing the key, create a new one and update `.env`.
+**Keys can expire.** The key we used expires on December 27, 2026. If the crew worked before and Bedrock starts refusing the key, create a new one and update `.env`.
 
 ## Set a spending limit
 
@@ -16,7 +16,7 @@ We suggest a monthly limit of **$30**. First check what you have already spent t
 ### 1. Get a warning
 
 1. Open **Billing and Cost Management**, then **Budgets**, then **Create budget**.
-2. Choose **Customize (advanced)**. If **AI cost budget** is listed, use it, because it tracks Bedrock within minutes. If not, choose **Cost budget**.
+2. Choose **Customize (advanced)**. If **AI cost budget** is listed, use it, because it tracks Bedrock within minutes. If not, choose **Cost budget**. Our console did not list it, but AWS accepted it through the command line.
 3. Set it to monthly and $30.
 4. For a normal cost budget, leave **credits** out of the calculation. Otherwise free credit can hide what you are really using.
 5. Add alerts at 80% and 100%. AI cost budgets send email only once a day, so add an Amazon SNS topic if you want each alert as it happens.
