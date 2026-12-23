@@ -1,6 +1,12 @@
 # Night Shift Crew
 
 Status: built. This is the plan we worked from; the README describes the result.
+
+**Where the result differs from this plan**
+- **Scout's brief** is only a note in the log. Tirion gets the issue itself: the rule, SonarQube's message, the code around it, and any reasons from a rejected try.
+- **Reporter** is plain code, not an Omega agent, so no model writes the report.
+- **Waiting** has a limit. A job waits at most 45 minutes in total (20 for the final check), then is put off so the night can go on.
+- **Packages:** the code uses only `@future-agi/omega-core`. `omega-sdk` and `omega-memory` are installed but not used.
 Submissions close: Wed Dec 23, 2026, 11:59 PM IST
 
 `[G1]` to `[G15]` mark the fixes for the critical, high and medium gaps found in review. The table near the end lists them all.
@@ -208,6 +214,7 @@ src/
   store.ts       checkpoints and finished jobs
   log.ts         timestamped log
   demo.ts        demo mode
+scripts/pull-the-plug/   the scripts used for the real pull-the-plug test
 test/            tests for each file, plus a kill-and-resume test
 runs/            real logs and reports
 .github/workflows/ci.yml   tests, coverage, SonarQube scan, demo

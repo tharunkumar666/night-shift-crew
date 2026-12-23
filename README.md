@@ -24,6 +24,7 @@ What to know when reading these numbers:
 
 - **Much of the night was quiet.** The overnight run spent 5.37 of its 6.5 hours waiting. It ran out of issues it could check at 1:09 AM, then looked for new ones every 20 minutes until its deadline. About 45 minutes of the waiting was for the final model's usage limit.
 - **We stopped the first stretch ourselves** to raise a run limit that would have ended the night early, and to make the final check wait for a busy model. Two jobs from it were finished in the overnight run.
+- **One manual step between the two.** Before starting the overnight run, we set aside two saved files from the first stretch: its night record, so a new night would start, and one job's result, so its unfinished final check could be tried again ([Showdown pull request 9](https://github.com/tharunkumar666/showdown/pull/9)). This was done before the 6.5 hours began. No log was changed.
 - **About four in ten fixes were dropped.** Most needed a slow regular expression rewritten safely, and the checks refused the result. The reasons are in each report.
 - The cost leaves out the Scout, Reviewer and final check calls, which the crew does not track.
 
@@ -31,14 +32,70 @@ What to know when reading these numbers:
 
 On December 23 we killed the real crew while Tirion was in the middle of a fix, then ran `npm start` again. It continued from its last saved step without repeating the finished `prepare` step, and the job ended as ready in [Showdown pull request 22](https://github.com/tharunkumar666/showdown/pull/22). The log is in [`runs/pull-the-plug/`](runs/pull-the-plug).
 
-This was a separate short test, not part of the overnight run. We chose the issue for it: an easy one the crew had not tried. Tirion, SonarQube, GitHub and the models were all real.
+This was a separate short test, not part of the overnight run. We chose the issue for it: an easy one the crew had not tried. A small script limited Scout to that one open issue, and another killed the crew process while Tirion was working. Both are in [`scripts/pull-the-plug/`](scripts/pull-the-plug); since the test we only moved them there and made the issue key a setting. The fix, the kill and the recovery were real, and so were Tirion, SonarQube, GitHub and the models.
+
+You can [run this test yourself](#pull-the-plug-yourself).
+
+## How it works
+
+```mermaid
+flowchart TD
+    S[("SonarQube Cloud<br/>open issues")] --> A["Scout<br/>picks one issue we can check locally"]
+    A --> B["Fixer<br/>Tirion changes the code on its own branch"]
+    B --> C{"Verifier<br/>tests pass and issue gone?"}
+    C -->|yes| D{"Reviewer<br/>is the diff safe?"}
+    D -->|yes| E["Verifier<br/>opens a draft pull request"]
+    E --> F{"SonarQube quality gate<br/>passes on this exact commit?"}
+    F -->|yes| G{"Final check<br/>by a stronger model"}
+    G -->|no objection| H["Pull request marked ready<br/>a person decides whether to merge"]
+    C -->|no| R{"First try?"}
+    D -->|no| R
+    F -->|no| R
+    G -->|rejected| R
+    R -->|"yes, send the reasons back"| B
+    R -->|no| X["Dropped, with the reasons"]
+    H --> P["Reporter<br/>writes report.md"]
+    X --> P
+```
+
+In short: Scout finds the work, Tirion does it, and four separate checks have to agree before a person is asked to look.
+
+**What happens after a crash.** Each try is one Omega workflow, and every finished step is saved in `.state/`. When you run `npm start` again, the crew finds the unfinished job, skips the steps already saved, and carries on from the one that was interrupted.
+
+```mermaid
+flowchart LR
+    K["Crew is killed<br/>during fix"] --> N["npm start"]
+    N --> L["Load the last<br/>saved step"]
+    L --> M["prepare: already done,<br/>skipped"]
+    M --> O["fix: started again"]
+    O --> Q["test, confirm, review<br/>and the rest"]
+```
+
+This follows Omega's cookbook recipe 39, [crash-safe workflow](https://github.com/future-agi/omega/tree/main/examples/cookbook/39-crash-safe-workflow). The agents and workflow run on `@future-agi/omega-core`.
+
+**What happens when something is down.** Lost connections and usage limits are waited out and retried automatically. A killed process can't restart itself, so that needs `npm start`.
+
+**Where the code is**
+
+| Part | File |
+|---|---|
+| Start, resume and the main loop | [`src/main.ts`](src/main.ts) |
+| Scout, Reviewer and the final check | [`src/agents.ts`](src/agents.ts) |
+| The nine steps of one job | [`src/job.ts`](src/job.ts) |
+| Running Tirion | [`src/tirion.ts`](src/tirion.ts) |
+| Issues and the quality gate | [`src/sonar.ts`](src/sonar.ts) |
+| SonarQube's rule, run locally | [`src/confirm.ts`](src/confirm.ts) |
+| Branches and pull requests | [`src/repo.ts`](src/repo.ts) |
+| Saved steps and finished jobs | [`src/store.ts`](src/store.ts) |
+| Waiting and retrying | [`src/waiting.ts`](src/waiting.ts) |
+| The morning report | [`src/report.ts`](src/report.ts) |
 
 ## The crew
 
 | Agent | Job |
 |---|---|
-| Scout | Reads open SonarQube issues, picks ones we can check locally, writes a short brief |
-| Fixer | Hands one issue to Tirion on its own branch |
+| Scout | Reads open SonarQube issues, picks ones we can check locally, and writes a short note about each in the log |
+| Fixer | Gives Tirion one issue on its own branch: the rule, SonarQube's message, the code around it, and the reasons if an earlier try was rejected |
 | Verifier | Runs the tests, checks the issue is gone, opens a draft PR, waits for the quality gate |
 | Reviewer | Reads the real diff and can reject it. A stronger model repeats this as the final check |
 | Reporter | Writes `report.md` from the saved results |
@@ -78,11 +135,31 @@ You need Node.js 22.18 or later, Git, the [GitHub CLI](https://cli.github.com) (
    | `TARGET_FORK` | The fork, as `owner/repo` |
    | `TARGET_REPO`, `TARGET_BASE_BRANCH` | Its local folder and main branch |
 
-3. Give Tirion a settings file with a Bedrock profile, and point `TIRION_SETTINGS_PATH` at it. The default is `../tirion-config/settings.toml`.
-4. Check everything is ready: `npm run preflight`
+3. Give Tirion a settings file with a Bedrock profile. [`tirion-settings.example.toml`](tirion-settings.example.toml) is a sample: set your region in it and put `TIRION_SETTINGS_PATH=tirion-settings.example.toml` in `.env`. Without that setting, the crew looks for `../tirion-config/settings.toml`.
+4. Check everything is ready: `npm run preflight`. It expects at least 32 usable issues, enough for a full night. For a smaller project, set `MIN_USABLE_ISSUES` in `.env`. This only changes the check, not the crew.
 5. Start the night: `npm start`
 
 It works for 6.5 hours, looking for new issues every 20 minutes. The log and report are in `runs/<start time>/`. To resume after a crash, run `npm start` again.
+
+## Pull the plug yourself
+
+This uses the real services, so finish the setup above first. For a version with no keys, see [the demo](#try-the-demo).
+
+1. Pick an open issue in your fork's SonarQube project that the crew has not tried. An easy rule such as S7773 is quickest. Its key is the `open=` part of the issue's web address.
+2. In a new PowerShell window in this folder, start the crew on that one issue. It gets its own state folder, so it can't mix with a normal run:
+
+   ```powershell
+   $env:STATE_DIRECTORY = '.state/pull-the-plug'
+   $env:RUNS_DIRECTORY = 'runs/pull-the-plug'
+   $env:CREW_DEPENDENCIES_MODULE = 'scripts/pull-the-plug/one-issue.mjs'
+   $env:RUN_DURATION_MS = '1200000'
+   $env:PLUG_ISSUE = '<the issue key>'
+   npm start
+   ```
+
+3. Straight away, in a second window: `node scripts/pull-the-plug/kill-crew.mjs`. It waits until Tirion is fixing the issue, then kills the crew.
+4. In the first window, run `npm start` again. The log shows the job resuming, without a second `prepare`.
+5. When the job is finished, press Ctrl+C to write the report, and close that window so its settings don't affect a normal run.
 
 ## Try the demo
 
@@ -95,7 +172,7 @@ After `npm ci --ignore-scripts`, run `npm run demo` with Node.js 22 and Git. It 
 ## Tools used to build this
 
 - **Tirion** is the main tool. It wrote the crew's code from the prompts in [docs/PLAN.md](docs/PLAN.md).
-- **Claude Code** planned the work, wrote those prompts and reviewed the result. It also wrote some fixes directly, including the diff reading, path handling, safety limits and this README. Those commits are marked `Co-Authored-By: Claude`.
+- **Claude Code** planned the work, wrote those prompts and reviewed the result. It also wrote some fixes directly, including the diff reading, path handling, safety limits, the fixes for this repo's own SonarQube findings, and this README. Those commits are marked `Co-Authored-By: Claude`.
 
 ## License
 

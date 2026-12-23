@@ -125,6 +125,25 @@ describe('preflight', () => {
     expect(results.find((result) => result.name === 'Windows restart')).toMatchObject({ passed: false });
   });
 
+  it.each([
+    ['31', true],
+    [' 31 ', true],
+    ['32', false],
+    ['', false],
+  ])('uses MIN_USABLE_ISSUES=%j for the issue check', async (minimum, passed) => {
+    const { dependencies } = fixture({ issues: issues.slice(0, 31) });
+    const results = await performPreflight({ ...dependencies, environment: { MIN_USABLE_ISSUES: minimum } });
+
+    expect(results.find((result) => result.name.startsWith('usable issue queue'))).toMatchObject({ passed });
+  });
+
+  it.each(['0', '-1', 'many', '1.5'])('refuses MIN_USABLE_ISSUES=%j', async (minimum) => {
+    const { dependencies } = fixture();
+
+    await expect(performPreflight({ ...dependencies, environment: { MIN_USABLE_ISSUES: minimum } }))
+      .rejects.toThrow('MIN_USABLE_ISSUES must be a positive integer');
+  });
+
   it('requires all three target test runs to pass consecutively', async () => {
     let testRun = 0;
     const { dependencies, run } = fixture({

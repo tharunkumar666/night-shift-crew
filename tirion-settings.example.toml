@@ -1,0 +1,16 @@
+# Sample Tirion settings for the crew. No keys belong in this file:
+# Tirion reads the key from the AWS_BEARER_TOKEN_BEDROCK environment variable.
+schema_version = 1
+
+# The profile name must match TIRION_PROVIDER_PROFILE, which is "bedrock" by default.
+[provider_profiles.bedrock]
+service = "bedrock"
+region = "ap-southeast-2" # use your own Bedrock region
+authentication = { primary = { source = "environment", name = "AWS_BEARER_TOKEN_BEDROCK" } }
+
+[roles]
+build = "bedrock/global.moonshotai.kimi-k3.1"
+utility = "bedrock/moonshotai.kimi-k2.5"
+
+[limits]
+session_cost_cap_usd = 20.0
