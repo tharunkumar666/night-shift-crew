@@ -6,6 +6,33 @@ Every code change is made by [Tirion](https://github.com/tirioncode/tirion), Son
 
 Built for the WeMakeDevs Night Shift hackathon, December 2026.
 
+## Results from the real run
+
+The crew worked on [our fork of Showdown](https://github.com/tharunkumar666/showdown/pulls) on the night of December 22 to 23, 2026. The logs and reports in [`runs/`](runs) are unedited.
+
+| | First stretch | Overnight run |
+|---|---|---|
+| Time (IST) | 10:46 PM to 11:16 PM | 11:16 PM to 5:46 AM |
+| Hours unattended | 0.5 | **6.5** |
+| Jobs marked ready | 8 | 12 |
+| Fixes dropped | 3 | 10 |
+| Tirion runs | 19 | 34 |
+| Tirion's cost estimate | $2.04 | $8.91 |
+| Log | [2026-12-22T22-46-58-445](runs/2026-12-22T22-46-58-445) | [2026-12-22T23-16-43-590](runs/2026-12-22T23-16-43-590) |
+
+What to know when reading these numbers:
+
+- **Much of the night was quiet.** The overnight run spent 5.37 of its 6.5 hours waiting. It ran out of issues it could check at 1:09 AM, then looked for new ones every 20 minutes until its deadline. About 45 minutes of the waiting was for the final model's usage limit.
+- **We stopped the first stretch ourselves** to raise a run limit that would have ended the night early, and to make the final check wait for a busy model. Two jobs from it were finished in the overnight run.
+- **About four in ten fixes were dropped.** Most needed a slow regular expression rewritten safely, and the checks refused the result. The reasons are in each report.
+- The cost leaves out the Scout, Reviewer and final check calls, which the crew does not track.
+
+### Pulling the plug
+
+On December 23 we killed the real crew while Tirion was in the middle of a fix, then ran `npm start` again. It continued from its last saved step without repeating the finished `prepare` step, and the job ended as ready in [Showdown pull request 22](https://github.com/tharunkumar666/showdown/pull/22). The log is in [`runs/pull-the-plug/`](runs/pull-the-plug).
+
+This was a separate short test, not part of the overnight run. We chose the issue for it: an easy one the crew had not tried. Tirion, SonarQube, GitHub and the models were all real.
+
 ## The crew
 
 | Agent | Job |

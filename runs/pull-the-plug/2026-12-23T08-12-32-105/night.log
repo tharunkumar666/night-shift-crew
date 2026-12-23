@@ -1,0 +1,13 @@
+{"timestamp":"2026-12-23T02:42:40.022Z","level":"info","message":"issue queue refreshed","fields":{"queued":1,"received":1}}
+{"timestamp":"2026-12-23T02:42:40.024Z","level":"info","message":"job started","fields":{"issue":"AaKeV9kP3FHRcblt1RFe","file":"src/helpers/commonmark.js"}}
+{"timestamp":"2026-12-23T02:42:40.026Z","level":"info","message":"handoff","fields":{"from":"Scout","to":"Fixer","reason":" | Field | Value |\n|-------|-------|\n| **Rule** | javascript:S7773 |\n| **File** | `src/helpers/commonmark.js` |\n| **Line** | 84 |\n| **Fix** | Replace `parseInt` with `Number.parseInt` |\n\n**Before:**\n```javascript\nparseInt(value, 10)\n```\n\n**After:**\n```javascript\nNumber.parseInt(value, 10)\n```","time":"2026-12-23T02:42:40.026Z"}}
+{"timestamp":"2026-12-23T02:43:00.823Z","level":"info","message":"Tirion run started","fields":{"issue":"AaKeV9kP3FHRcblt1RFe","runNumber":1}}
+{"timestamp":"2026-12-23T02:43:19.896Z","level":"warn","message":"previous crew did not exit cleanly; recovering","fields":{"checkpoint":"AaKeV9kP3FHRcblt1RFe:try-1"}}
+{"timestamp":"2026-12-23T02:43:19.915Z","level":"info","message":"resuming unfinished job before taking new work","fields":{"runId":"AaKeV9kP3FHRcblt1RFe:try-1"}}
+{"timestamp":"2026-12-23T02:43:19.915Z","level":"info","message":"handoff","fields":{"from":"Store","to":"Fixer","reason":"resume AaKeV9kP3FHRcblt1RFe:try-1","time":"2026-12-23T02:43:19.915Z"}}
+{"timestamp":"2026-12-23T02:43:20.004Z","level":"info","message":"Tirion run started","fields":{"issue":"AaKeV9kP3FHRcblt1RFe","runNumber":2}}
+{"timestamp":"2026-12-23T02:43:33.876Z","level":"info","message":"Tirion run finished","fields":{"issue":"AaKeV9kP3FHRcblt1RFe","status":"success","exitCode":0,"model":"qwen.qwen3-coder-next","usage":{"input":38158,"output":203,"total":38361},"costUsd":0.019534}}
+{"timestamp":"2026-12-23T02:44:43.757Z","level":"info","message":"handoff","fields":{"from":"Verifier","to":"Reporter","reason":"ready: ","time":"2026-12-23T02:44:43.757Z"}}
+{"timestamp":"2026-12-23T02:44:44.748Z","level":"info","message":"issue queue refreshed","fields":{"queued":0,"received":0}}
+{"timestamp":"2026-12-23T02:44:44.748Z","level":"info","message":"quiet","fields":{"waitingMs":1067357,"reason":"no queued issues"}}
+{"timestamp":"2026-12-23T02:44:53.026Z","level":"info","message":"shutdown requested; finishing the active checkpoint","fields":{"signal":"SIGINT"}}

@@ -1,6 +1,6 @@
 # Night Shift Crew
 
-Status: draft, waiting for approval
+Status: built. This is the plan we worked from; the README describes the result.
 Submissions close: Wed Dec 23, 2026, 11:59 PM IST
 
 `[G1]` to `[G15]` mark the fixes for the critical, high and medium gaps found in review. The table near the end lists them all.
