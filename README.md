@@ -135,6 +135,8 @@ You need Node.js 22.18 or later, Git, the [GitHub CLI](https://cli.github.com) (
    | `TARGET_FORK` | The fork, as `owner/repo` |
    | `TARGET_REPO`, `TARGET_BASE_BRANCH` | Its local folder and main branch |
 
+   **Bedrock keys expire.** The key we used was created on December 22, 2026 and lasts about 7 days, so it stops working around December 29. No key is included in this repo, so use your own. If the crew worked before and Bedrock starts refusing the key, create a new one and update `.env`. The [demo](#try-the-demo) needs no key and is not affected.
+
 3. Give Tirion a settings file with a Bedrock profile. [`tirion-settings.example.toml`](tirion-settings.example.toml) is a sample: set your region in it and put `TIRION_SETTINGS_PATH=tirion-settings.example.toml` in `.env`. Without that setting, the crew looks for `../tirion-config/settings.toml`.
 4. Check everything is ready: `npm run preflight`. It expects at least 32 usable issues, enough for a full night. For a smaller project, set `MIN_USABLE_ISSUES` in `.env`. This only changes the check, not the crew.
 5. Start the night: `npm start`
