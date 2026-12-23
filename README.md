@@ -57,6 +57,10 @@ You need Node.js 22.18 or later, Git, the [GitHub CLI](https://cli.github.com) (
 
 It works for 6.5 hours, looking for new issues every 20 minutes. The log and report are in `runs/<start time>/`. To resume after a crash, run `npm start` again.
 
+## Try the demo
+
+After `npm ci --ignore-scripts`, run `npm run demo` with Node.js 22 and Git. It needs no accounts, keys, or network. A new folder in `demo-runs/` shows the real crew being killed mid-fix and resumed with stand-ins for Tirion, SonarQube, GitHub, and the models; this is not the real overnight run.
+
 ## Tests
 
 `npm run typecheck` and `npm run test:coverage`. One test kills the crew during a fix, restarts it, and checks that no finished step ran twice. GitHub Actions runs both, then a SonarQube scan.
