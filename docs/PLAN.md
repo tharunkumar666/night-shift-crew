@@ -124,7 +124,7 @@ If a step from 2 to 8 rejects the change, the reasons go back to the Fixer for a
 A paused job keeps its place and doesn't use up a try. Every wait is logged with its reason. The time spent waiting appears in the report.
 
 **Spending limits**
-- Set a monthly limit on the provider's website. This is the only hard stop.
+- Set a monthly limit with the provider. On Amazon Bedrock, a budget can block the key, but its cost data can be up to a day late. See [Amazon Bedrock setup](SETUP.md).
 - Set Tirion's own session limit in its `[limits]` settings.
 - The crew has a maximum number of Tirion runs per night, 150 by default, a maximum estimated Tirion cost, $25 by default, and a 10-minute limit for each run.
 
@@ -154,7 +154,7 @@ A paused job keeps its place and doesn't use up a try. Every wait is logged with
 
 ## The 6-hour run
 
-The crew works through the queue, then checks SonarQube for new issues every 20 minutes until 6 hours 30 minutes have passed. Quiet periods are logged as quiet. Every line in `runs/<date>/night.log` has a timestamp.
+The crew works through the queue, then checks SonarQube for new issues every 20 minutes until 6 hours 30 minutes have passed. Quiet periods are logged as quiet. Every line in `runs/<start time>/night.log` has a timestamp.
 
 ## Demo mode for the judges
 
@@ -176,6 +176,8 @@ One short `report.md`:
 src/
   main.ts        start, resume, 6.5-hour loop
   config.ts      settings from the environment
+  night.ts       starts a night, or continues an unfinished one
+  lock.ts        lets only one crew run at a time
   preflight.ts   checks before the night starts
   sonar.ts       issues, and the gate for one commit
   confirm.ts     local Sonar rule check, before and after
@@ -184,15 +186,19 @@ src/
   agents.ts      Scout, Reviewer, Reporter, handoff records
   job.ts         the nine-step workflow
   waiting.ts     usage limits, outages, retry times
+  process.ts     starts other programs without a shell
   child-env.ts   which variables each program may see
   store.ts       checkpoints and finished jobs
   log.ts         timestamped log
+  report.ts      the morning report
   demo.ts        demo mode
+  demo-dependencies.ts   stand-ins for the demo
 scripts/pull-the-plug/   the scripts used for the real pull-the-plug test
 test/            tests for each file, plus a kill-and-resume test
 runs/            real logs and reports
+docs/            this plan, the Bedrock setup guide and the demo prompt
 .github/workflows/ci.yml   tests, coverage, SonarQube scan, demo
-.env.example  README.md  LICENSE
+.env.example  tirion-settings.example.toml  README.md  LICENSE
 ```
 
 ## Known limits

@@ -135,7 +135,7 @@ You need Node.js 22.18 or later, Git, the [GitHub CLI](https://cli.github.com) (
    | `TARGET_FORK` | The fork, as `owner/repo` |
    | `TARGET_REPO`, `TARGET_BASE_BRANCH` | Its local folder and main branch |
 
-   **Use your own Bedrock key, and set a spending limit first.** Keys can also expire. See [Amazon Bedrock setup](docs/SETUP.md).
+   **Use your own Bedrock key, and set a spending limit first.** We suggest $30 a month to start; ours is $85 for December because we also built and tested with it. Keys can also expire. See [Amazon Bedrock setup](docs/SETUP.md).
 
 3. Give Tirion a settings file with a Bedrock profile. [`tirion-settings.example.toml`](tirion-settings.example.toml) is a sample: set your region in it and put `TIRION_SETTINGS_PATH=tirion-settings.example.toml` in `.env`. Without that setting, the crew looks for `../tirion-config/settings.toml`.
 4. Check everything is ready: `npm run preflight`. It expects at least 32 usable issues, enough for a full night. For a smaller project, set `MIN_USABLE_ISSUES` in `.env`. This only changes the check, not the crew.
