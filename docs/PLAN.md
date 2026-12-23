@@ -262,10 +262,8 @@ runs/            real logs and reports
 | Dec 22, 10 PM | **Start the real run** | Log is growing |
 | Dec 23, by 10 AM | Check the log. Last sensible time to start a rerun | 6+ hours logged |
 | Dec 23, by 1 PM | Prompt 5: demo mode | Passes on Linux in GitHub Actions |
-| Dec 23, by 5 PM | Video, README, feedback form, social posts | Video is under 3 minutes |
+| Dec 23, by 5 PM | README, feedback form, social posts | Everything is ready to submit |
 | Dec 23, by 8 PM | Submit | 4 hours to spare |
-
-Record the screen whenever Tirion is building. The video has to show it.
 
 If time runs short, cut in this order: Discord posting, the sign-in scheduled task, support for several targets, demo mode. Never cut crash recovery, the `confirm` step, the gate or the log.
 
